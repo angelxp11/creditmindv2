@@ -236,7 +236,8 @@ const Obligaciones = ({ isOpen, onClose }) => {
 					purchaseDate,
 					cycle.key
 				);
-				if (movement.tipo === "credito_compra" && movement.deudaId && movement.obligacionId) {
+				if (["credito_compra", "credito_avance"].includes(movement.tipo) &&
+					movement.deudaId && movement.obligacionId) {
 					const schedule = getCreditInstallmentSchedule(
 						account,
 						Number(movement.valor),
@@ -252,6 +253,7 @@ const Obligaciones = ({ isOpen, onClose }) => {
 							deudaId: movement.deudaId,
 							obligacionId: movement.obligacionId,
 							numero: installment.installment,
+							cuotas: Number(movement.cuotas || 1),
 							valor: installment.amount,
 						}));
 				}
@@ -412,6 +414,16 @@ const Obligaciones = ({ isOpen, onClose }) => {
 			const rows = movements.length
 				? movements.map((movement) => {
 					const installments = Math.max(1, Number(movement.cuotas || 1));
+					const advanceInstallment = movement.tipo === "credito_avance" && movement.deudaId
+						? getCreditInstallmentSchedule(
+							account,
+							Number(movement.valor),
+							installments,
+							movement.date
+						)?.find((installment) =>
+							getLocalDateString(installment.cutoffDate) === cutoffDate
+						)
+						: null;
 					const description = movement.nombreEstablecimiento ||
 						movement.establecimiento ||
 						(movement.tipo === "credito_avance" ? "Avance de tarjeta" : "Compra con tarjeta");
@@ -419,7 +431,11 @@ const Obligaciones = ({ isOpen, onClose }) => {
 						<td>${escapeHtml(formatStatementDate(movement.date))}</td>
 						<td>${escapeHtml(description)}</td>
 						<td>${movement.tipo === "credito_avance" ? "Avance" : "Compra"}</td>
-						<td>${movement.tipo === "credito_compra" ? `${installments} cuota${installments === 1 ? "" : "s"}` : "—"}</td>
+						<td>${movement.tipo === "credito_avance"
+							? advanceInstallment
+								? `Cuota ${advanceInstallment.installment} de ${installments}`
+								: "—"
+							: `${installments} cuota${installments === 1 ? "" : "s"}`}</td>
 						<td class="amount">${escapeHtml(formatStatementMoney(movement.statementAmount))}</td>
 					</tr>`;
 				}).join("")
@@ -1076,7 +1092,7 @@ const Obligaciones = ({ isOpen, onClose }) => {
 							Array.isArray(obligation.cuotasCompra) &&
 							obligation.cuotasCompra.length > 0 && (
 								<div className="obligacion-row__statement-installments">
-									<strong>Cuotas de compras financiadas</strong>
+									<strong>Cuotas financiadas incluidas en el extracto</strong>
 									{obligation.cuotasCompra.map((installment) => {
 										const linkedDebt = debts.find((debt) =>
 											debt.id === installment.deudaId
@@ -1088,6 +1104,7 @@ const Obligaciones = ({ isOpen, onClose }) => {
 											<span key={`${installment.deudaId}-${installment.numero}`}>
 												{linkedDebt?.nombre || linkedObligation?.nombre || "Compra financiada"}
 												{" · "}cuota {installment.numero}
+												{installment.cuotas ? ` de ${installment.cuotas}` : ""}
 												{" · "}
 												{installment.pagada
 													? "Pagada con este extracto"

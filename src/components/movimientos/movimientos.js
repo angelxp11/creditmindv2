@@ -124,6 +124,7 @@ const Movimientos = ({ isOpen, onClose }) => {
   const [loading, setLoading] = useState(false);
   const [accounts, setAccounts] = useState([]);
   const [selectedCuentaId, setSelectedCuentaId] = useState("");
+  const [selectedAdvanceDestinationId, setSelectedAdvanceDestinationId] = useState("");
   const [historial, setHistorial] = useState([]);
   const [savedPlaces, setSavedPlaces] = useState([]);
   const [sugerencia, setSugerencia] = useState(null);
@@ -170,12 +171,15 @@ const Movimientos = ({ isOpen, onClose }) => {
         const spendableAccounts = accountDocs.filter(
           (account) => (account.tipoCuenta || "gastos") === "gastos"
         );
+        const receivingAccounts = accountDocs.filter((account) => account.tipoCuenta !== "credito");
         const defaultAccount = spendableAccounts.find((c) => c.esDefault);
         if (defaultAccount) {
           setSelectedCuentaId(defaultAccount.id);
         } else if (spendableAccounts[0]) {
           setSelectedCuentaId(spendableAccounts[0].id);
         }
+        const defaultReceivingAccount = receivingAccounts.find((account) => account.esDefault) || receivingAccounts[0];
+        setSelectedAdvanceDestinationId(defaultReceivingAccount?.id || "");
         const budgetsSnapshot = await getDocs(
           query(collection(db, "presupuestos"), where("usuarioId", "==", user.uid))
         );
@@ -266,6 +270,7 @@ const Movimientos = ({ isOpen, onClose }) => {
       setInstallmentInput("");
       setInstallmentInputTouched(false);
       setSelectedCuentaId("");
+      setSelectedAdvanceDestinationId("");
       setMode("pago");
       setUsePreviousDate(false);
       setBudgetForm(initialBudget);
@@ -400,6 +405,9 @@ const Movimientos = ({ isOpen, onClose }) => {
   };
 
   const selectedAccount = accounts.find((account) => account.id === selectedCuentaId);
+  const advanceDestinationAccounts = accounts.filter((account) =>
+    account.id !== selectedCuentaId && account.tipoCuenta !== "credito"
+  );
   const spendableAccounts = accounts.filter((account) => (account.tipoCuenta || "gastos") === "gastos");
   const obligationPaymentMethods = accounts.filter((account) =>
     ["gastos", "credito"].includes(account.tipoCuenta || "gastos")
@@ -613,7 +621,8 @@ const Movimientos = ({ isOpen, onClose }) => {
           if (debt.usuarioId !== user.uid || debt.obligacionId !== obligation.id) {
             throw new Error("DEBT_UNAVAILABLE");
           }
-          if (debt.origen === "compra_tarjeta" && Array.isArray(debt.valoresCuota)) {
+          if (["compra_tarjeta", "avance_tarjeta"].includes(debt.origen) &&
+            Array.isArray(debt.valoresCuota)) {
             const installmentIndex = Number(currentObligation.proximoPagoNumero || 1) - 1;
             if (amount !== Number(debt.valoresCuota[installmentIndex])) {
               throw new Error("CREDIT_INSTALLMENT_AMOUNT_MISMATCH");
@@ -919,7 +928,8 @@ const Movimientos = ({ isOpen, onClose }) => {
           if (debt.usuarioId !== user.uid || debt.obligacionId !== obligation.id) {
             throw new Error("DEBT_UNAVAILABLE");
           }
-          if (debt.origen === "compra_tarjeta" && Array.isArray(debt.valoresCuota)) {
+          if (["compra_tarjeta", "avance_tarjeta"].includes(debt.origen) &&
+            Array.isArray(debt.valoresCuota)) {
             const installmentIndex = Number(currentObligation.proximoPagoNumero || 1) - 1;
             if (amount !== Number(debt.valoresCuota[installmentIndex])) {
               throw new Error("CREDIT_INSTALLMENT_AMOUNT_MISMATCH");
@@ -1567,6 +1577,13 @@ const Movimientos = ({ isOpen, onClose }) => {
         showToast("Selecciona una tarjeta de crédito para registrar el avance", "error");
         return;
       }
+      const cuentaDestino = advanceDestinationAccounts.find(
+        (account) => account.id === selectedAdvanceDestinationId
+      );
+      if (!cuentaDestino) {
+        showToast("Selecciona la cuenta donde recibir el dinero del avance", "error");
+        return;
+      }
 
       const cargoAvance = Number(cuentaSeleccionada.cargoAvance);
       const cuotas = Number(cuentaSeleccionada.maximoCuotasAvance);
@@ -1579,94 +1596,95 @@ const Movimientos = ({ isOpen, onClose }) => {
       setLoading(true);
       try {
         const accountRef = doc(db, "cuentas", selectedCuentaId);
+        const destinationRef = doc(db, "cuentas", selectedAdvanceDestinationId);
         const movementRef = doc(collection(db, "movimientos"));
         const creditResult = await runTransaction(db, async (transaction) => {
           const accountSnapshot = await transaction.get(accountRef);
+          const destinationSnapshot = await transaction.get(destinationRef);
           if (!accountSnapshot.exists()) throw new Error("CREDIT_ACCOUNT_NOT_FOUND");
+          if (!destinationSnapshot.exists()) throw new Error("ADVANCE_DESTINATION_NOT_FOUND");
 
           const account = accountSnapshot.data();
           if (account.usuarioId !== user.uid || account.tipoCuenta !== "credito") {
             throw new Error("CREDIT_ACCOUNT_INVALID");
           }
+          const destinationAccount = destinationSnapshot.data();
+          if (destinationAccount.usuarioId !== user.uid ||
+            destinationAccount.tipoCuenta === "credito" ||
+            selectedAdvanceDestinationId === selectedCuentaId) {
+            throw new Error("ADVANCE_DESTINATION_INVALID");
+          }
+          const currentDestinationBalance = Number(destinationAccount.saldo || 0);
+          if (!Number.isSafeInteger(currentDestinationBalance) || currentDestinationBalance < 0 ||
+            !Number.isSafeInteger(currentDestinationBalance + valor)) {
+            throw new Error("ADVANCE_DESTINATION_INVALID");
+          }
           const creditChanges = applyCreditAdvance(account, valor);
+          const destinationBalance = currentDestinationBalance + valor;
           const cargoConfigurado = Number(account.cargoAvance);
           const cuotasConfiguradas = Number(account.maximoCuotasAvance);
-          if (!Number.isSafeInteger(cuotasConfiguradas) || cuotasConfiguradas < 1) {
+          if (!Number.isSafeInteger(cuotasConfiguradas) ||
+            cuotasConfiguradas < 1 || cuotasConfiguradas > 60) {
             throw new Error("INVALID_CREDIT_ADVANCE_INSTALLMENTS");
           }
           const valorTotal = valor + cargoConfigurado;
-          const statementDates = getCreditStatementForPurchase(account, fechaHora);
-          if (!statementDates) throw new Error("CREDIT_STATEMENT_DATES_UNAVAILABLE");
-          const startDate = getLocalDateString(statementDates.startDate);
-          const cutoffDate = getLocalDateString(statementDates.cutoffDate);
-          const paymentDate = getLocalDateString(statementDates.paymentDate);
-          const obligationId = `tarjeta-${selectedCuentaId}-${cutoffDate}`;
-          const obligationRef = doc(db, "obligaciones", obligationId);
-          const obligationSnapshot = await transaction.get(obligationRef);
-          const previousObligation = obligationSnapshot.exists() ? obligationSnapshot.data() : null;
-          if (previousObligation && (
-            previousObligation.usuarioId !== user.uid ||
-            previousObligation.tarjetaId !== selectedCuentaId
-          )) {
-            throw new Error("CREDIT_OBLIGATION_CONFLICT");
+          if (cuotasConfiguradas > valorTotal) {
+            throw new Error("CREDIT_ADVANCE_INSTALLMENT_AMOUNT_INVALID");
           }
-          const totalStatement = Number(previousObligation?.valor || 0) + valorTotal;
-          const remainingStatement =
-            Number(previousObligation?.montoPendiente ?? previousObligation?.valor ?? 0) + valorTotal;
-
-          transaction.update(accountRef, {
-            ...creditChanges,
-            ultimaActualizacion: serverTimestamp(),
-          });
-          transaction.set(obligationRef, {
-            usuarioId: user.uid,
-            tipo: "pago_tarjeta",
-            nombre: `PAGO TARJETA ${account.nombre || account.banco || ""}`.trim(),
-            tarjetaId: selectedCuentaId,
-            tarjetaNombre: account.nombre || "",
-            tarjetaBanco: account.banco || "",
-            cuentaNombre: `${account.banco || ""} · ${account.nombre || ""}`.trim(),
-            fechaInicioCiclo: startDate,
-            fechaCorte: cutoffDate,
-            fechaProximoPago: paymentDate,
-            diaVencimiento: Number(paymentDate.slice(-2)),
-            frecuencia: "mensual",
-            valor: totalStatement,
-            montoPendiente: remainingStatement,
-            activa: remainingStatement > 0,
-            anulada: false,
-            ...(previousObligation?.fechaCreacion ? {} : { fechaCreacion: serverTimestamp() }),
-            ultimaActualizacion: serverTimestamp(),
-          });
-          transaction.set(movementRef, {
-            userId: user.uid,
-            usuarioId: user.uid,
-            cuentaId: selectedCuentaId,
-            cuentaBanco: account.banco || "",
-            cuentaNombre: account.nombre || "",
-            valor: valorTotal,
-            valorAvance: valor,
-            cargoAvance: cargoConfigurado,
-            cuotas: cuotasConfiguradas,
-            establecimiento,
-            nombreEstablecimiento,
-            tags: finalTags,
-            tipo: "credito_avance",
-            origen: "tarjeta_credito",
-            "obligacionId": obligationId,
-            fechaCorteTarjeta: cutoffDate,
-            fechaLimitePagoTarjeta: paymentDate,
-            fechaHora,
-            fechaCreacion: serverTimestamp(),
-          });
-
-          return {
-            available: creditChanges.saldo,
-            debt: creditChanges.deudaActual,
+          const installmentSchedule = getCreditInstallmentSchedule(
+            account,
             valorTotal,
-            installments: cuotasConfiguradas,
-            obligation: {
-              id: obligationId,
+            cuotasConfiguradas,
+            fechaHora
+          );
+          if (!installmentSchedule) throw new Error("CREDIT_STATEMENT_DATES_UNAVAILABLE");
+          const firstInstallment = installmentSchedule[0];
+          const firstDueDate = getLocalDateString(firstInstallment.paymentDate);
+          const debtId = movementRef.id;
+          const obligationId = `deuda-tarjeta-${movementRef.id}`;
+          const debtRef = doc(db, "deudas", debtId);
+          const obligationRef = doc(db, "obligaciones", obligationId);
+          const installmentStatements = installmentSchedule.map((installment) => {
+            const startDate = getLocalDateString(installment.startDate);
+            const cutoffDate = getLocalDateString(installment.cutoffDate);
+            const paymentDate = getLocalDateString(installment.paymentDate);
+            const statementId = `tarjeta-${selectedCuentaId}-${cutoffDate}`;
+            return {
+              installment,
+              startDate,
+              cutoffDate,
+              paymentDate,
+              ref: doc(db, "obligaciones", statementId),
+            };
+          });
+          const installmentStatementSnapshots = await Promise.all(
+            installmentStatements.map(({ ref }) => transaction.get(ref))
+          );
+          const statementObligations = installmentStatements.map((statement, index) => {
+            const previousStatement = installmentStatementSnapshots[index].exists()
+              ? installmentStatementSnapshots[index].data()
+              : null;
+            if (previousStatement && (
+              previousStatement.usuarioId !== user.uid ||
+              previousStatement.tarjetaId !== selectedCuentaId ||
+              previousStatement.tipo !== "pago_tarjeta"
+            )) {
+              throw new Error("CREDIT_OBLIGATION_CONFLICT");
+            }
+            const statementTotals = addCreditInstallmentToStatement(
+              previousStatement,
+              statement.installment.amount,
+              {
+                deudaId: debtId,
+                obligacionId: obligationId,
+                numero: statement.installment.installment,
+                cuotas: cuotasConfiguradas,
+                valor: statement.installment.amount,
+                pagada: false,
+              }
+            );
+            return {
+              id: `tarjeta-${selectedCuentaId}-${statement.cutoffDate}`,
               usuarioId: user.uid,
               tipo: "pago_tarjeta",
               nombre: `PAGO TARJETA ${account.nombre || account.banco || ""}`.trim(),
@@ -1674,36 +1692,148 @@ const Movimientos = ({ isOpen, onClose }) => {
               tarjetaNombre: account.nombre || "",
               tarjetaBanco: account.banco || "",
               cuentaNombre: `${account.banco || ""} · ${account.nombre || ""}`.trim(),
-              fechaInicioCiclo: startDate,
-              fechaCorte: cutoffDate,
-              fechaProximoPago: paymentDate,
-              diaVencimiento: Number(paymentDate.slice(-2)),
+              fechaInicioCiclo: statement.startDate,
+              fechaCorte: statement.cutoffDate,
+              fechaProximoPago: statement.paymentDate,
+              diaVencimiento: Number(statement.paymentDate.slice(-2)),
               frecuencia: "mensual",
-              valor: totalStatement,
-              montoPendiente: remainingStatement,
-              activa: remainingStatement > 0,
-              anulada: false,
-            },
+              ...statementTotals,
+              ...(previousStatement?.fechaCreacion ? {} : { fechaCreacion: serverTimestamp() }),
+              ultimaActualizacion: serverTimestamp(),
+            };
+          });
+          const debt = {
+            usuarioId: user.uid,
+            nombre: nombreEstablecimiento || establecimiento,
+            monto: valorTotal,
+            montoRestante: valorTotal,
+            fechaAdquisicion: fechaHora,
+            proximaFechaPago: firstDueDate,
+            tieneInteres: false,
+            pagada: false,
+            cuotas: cuotasConfiguradas,
+            valorCuota: firstInstallment.amount,
+            valoresCuota: installmentSchedule.map(({ amount }) => amount),
+            tags: finalTags,
+            cuentaId: selectedCuentaId,
+            tarjetaId: selectedCuentaId,
+            movimientoId: movementRef.id,
+            obligacionId: obligationId,
+            origen: "avance_tarjeta",
+            fechaCreacion: serverTimestamp(),
+            ultimaActualizacion: serverTimestamp(),
+          };
+          const debtObligation = {
+            usuarioId: user.uid,
+            nombre: debt.nombre,
+            tipo: "pago_deuda",
+            valor: firstInstallment.amount,
+            cuentaId: selectedCuentaId,
+            cuentaBanco: account.banco || "",
+            cuentaNombre: account.nombre || "",
+            tarjetaId: selectedCuentaId,
+            frecuencia: "mensual",
+            fechaProximoPago: firstDueDate,
+            diaVencimiento: Number(firstDueDate.slice(-2)),
+            proximoPagoNumero: 1,
+            deudaId: debtId,
+            deudaRestante: valorTotal,
+            deudaPagada: false,
+            cuotas: cuotasConfiguradas,
+            valoresCuota: installmentSchedule.map(({ amount }) => amount),
+            activa: true,
+            fechaCreacion: serverTimestamp(),
+          };
+
+          transaction.update(accountRef, {
+            ...creditChanges,
+            ultimaActualizacion: serverTimestamp(),
+          });
+          transaction.update(destinationRef, {
+            saldo: destinationBalance,
+            ultimaActualizacion: serverTimestamp(),
+          });
+          transaction.set(debtRef, debt);
+          transaction.set(obligationRef, debtObligation);
+          installmentStatements.forEach((statement, index) => {
+            const { id, ...statementData } = statementObligations[index];
+            transaction.set(statement.ref, statementData);
+          });
+          transaction.set(movementRef, {
+            userId: user.uid,
+            usuarioId: user.uid,
+            cuentaId: selectedCuentaId,
+            cuentaBanco: account.banco || "",
+            cuentaNombre: account.nombre || "",
+            cuentaDestinoId: selectedAdvanceDestinationId,
+            cuentaDestinoBanco: destinationAccount.banco || "",
+            cuentaDestinoNombre: destinationAccount.nombre || "",
+            valor: valorTotal,
+            valorAvance: valor,
+            cargoAvance: cargoConfigurado,
+            cuotas: cuotasConfiguradas,
+            valorCuota: firstInstallment.amount,
+            establecimiento,
+            nombreEstablecimiento,
+            tags: finalTags,
+            tipo: "credito_avance",
+            origen: "tarjeta_credito",
+            obligacionId: obligationId,
+            deudaId: debtId,
+            fechaCorteTarjeta: installmentStatements[0].cutoffDate,
+            fechaLimitePagoTarjeta: firstDueDate,
+            fechaHora,
+            fechaCreacion: serverTimestamp(),
+          });
+
+          return {
+            available: creditChanges.saldo,
+            debt: creditChanges.deudaActual,
+            destinationBalance,
+            valorTotal,
+            installments: cuotasConfiguradas,
+            debtId,
+            obligation: { ...debtObligation, id: obligationId },
+            statementObligations,
           };
         });
 
-        setAccounts((current) => current.map((account) => account.id === selectedCuentaId
-          ? { ...account, saldo: creditResult.available, deudaActual: creditResult.debt }
-          : account));
+        setAccounts((current) => current.map((account) => {
+          if (account.id === selectedCuentaId) {
+            return { ...account, saldo: creditResult.available, deudaActual: creditResult.debt };
+          }
+          if (account.id === selectedAdvanceDestinationId) {
+            return { ...account, saldo: creditResult.destinationBalance };
+          }
+          return account;
+        }));
         setObligations((current) => [
-          ...current.filter((obligation) => obligation.id !== creditResult.obligation.id),
+          ...current.filter((obligation) =>
+            obligation.id !== creditResult.obligation.id &&
+            !creditResult.statementObligations.some((statement) => statement.id === obligation.id)
+          ),
           creditResult.obligation,
+          ...creditResult.statementObligations,
         ].sort((first, second) =>
           String(first.fechaProximoPago).localeCompare(String(second.fechaProximoPago))
         ));
+        setObligationPaymentAmounts((current) => ({
+          ...current,
+          [creditResult.obligation.id]: formatMoneyInput(String(creditResult.obligation.valor)),
+        }));
         setHistorial((current) => [...current, {
           id: Date.now().toString(),
           establecimiento,
           nombreEstablecimiento,
           valor: creditResult.valorTotal,
+          cuotas: creditResult.installments,
+          valorCuota: creditResult.obligation.valor,
           tags: finalTags,
         }]);
-        showToast(`Avance registrado por $${formatMoney(creditResult.valorTotal)} en ${creditResult.installments} cuotas`, "success");
+        showToast(
+          `Avance de $${formatMoney(valor)} abonado a ${cuentaDestino.nombre || cuentaDestino.banco}; tarjeta cargada por $${formatMoney(creditResult.valorTotal)} en ${creditResult.installments} cuotas`,
+          "success"
+        );
         resetForm();
         return;
       } catch (error) {
@@ -1712,6 +1842,17 @@ const Movimientos = ({ isOpen, onClose }) => {
           ? "El avance y su cargo superan el cupo disponible de la tarjeta"
           : error.message === "CREDIT_USAGE_LIMIT_EXCEEDED"
           ? "El avance y su cargo superan el límite de uso configurado para la tarjeta"
+          : error.message === "INVALID_CREDIT_ADVANCE_INSTALLMENTS"
+          ? "Configura un máximo de cuotas entre 1 y 60 en la tarjeta"
+          : error.message === "CREDIT_ADVANCE_INSTALLMENT_AMOUNT_INVALID"
+          ? "El valor del avance no alcanza para dividirse en el máximo de cuotas configurado"
+          : error.message === "CREDIT_STATEMENT_DATES_UNAVAILABLE"
+          ? "Configura las fechas de corte y pago de la tarjeta"
+          : error.message === "CREDIT_OBLIGATION_CONFLICT"
+          ? "No se pudo asociar el avance a uno de los extractos de la tarjeta"
+          : error.message === "ADVANCE_DESTINATION_INVALID" ||
+            error.message === "ADVANCE_DESTINATION_NOT_FOUND"
+          ? "No se pudo validar la cuenta receptora del avance"
           : "No se pudo registrar el avance", "error");
         return;
       } finally {
@@ -2099,7 +2240,7 @@ const Movimientos = ({ isOpen, onClose }) => {
               {mode === "pago"
                 ? "Llena los datos de la compra y pulsa Pagar."
                 : mode === "avance"
-                ? "Registra un avance con tarjeta; el cargo configurado se suma al valor y se difiere al máximo de cuotas."
+                ? "Registra un avance con tarjeta, elige dónde recibir el dinero y difiere el cargo al máximo de cuotas."
                 : "Reserva una parte de tu saldo y decide después cuándo aceptarla."}
             </p>
           </div>
@@ -2135,7 +2276,7 @@ const Movimientos = ({ isOpen, onClose }) => {
 
           {/* Cuenta */}
           <div className="mov-field">
-            <span className="mov-label">Cuenta</span>
+            <span className="mov-label">{mode === "avance" ? "Tarjeta de crédito" : "Cuenta"}</span>
             <div className="mov-account-picker" role="radiogroup" aria-label="Selecciona una cuenta">
               {accounts
                 .filter((cuenta) => mode === "pago"
@@ -2201,6 +2342,46 @@ const Movimientos = ({ isOpen, onClose }) => {
                 })}
             </div>
           </div>
+
+          {mode === "avance" && (
+            <div className="mov-field mov-field--full">
+              <span className="mov-label">Cuenta donde se recibe el dinero</span>
+              {advanceDestinationAccounts.length > 0 ? (
+                <div className="mov-account-picker" role="radiogroup" aria-label="Selecciona la cuenta receptora del avance">
+                  {advanceDestinationAccounts.map((cuenta) => {
+                    const isSelected = selectedAdvanceDestinationId === cuenta.id;
+                    return (
+                      <button
+                        className={`mov-account-option${isSelected ? " mov-account-option--selected" : ""}`}
+                        type="button"
+                        role="radio"
+                        aria-checked={isSelected}
+                        key={cuenta.id}
+                        onClick={() => setSelectedAdvanceDestinationId(cuenta.id)}
+                      >
+                        <img src={getAccountCardImage(cuenta)} alt="" />
+                        <span className="mov-account-option__details">
+                          <span>{cuenta.banco}</span>
+                          <strong>{cuenta.nombre}</strong>
+                          <span className="mov-account-option__metrics">
+                            <span className="mov-account-option__data-row">
+                              <small>Saldo actual</small>
+                              <strong>${formatMoney(cuenta.saldo)}</strong>
+                            </span>
+                          </span>
+                        </span>
+                        <span className="mov-account-option__check" aria-hidden="true">
+                          {isSelected && <Check size={17} strokeWidth={2.5} />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <small>Necesitas una cuenta distinta a la tarjeta para recibir el avance.</small>
+              )}
+            </div>
+          )}
 
           {/* Valor */}
           <div className="mov-field">

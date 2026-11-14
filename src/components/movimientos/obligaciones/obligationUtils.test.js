@@ -553,24 +553,57 @@ test("home obligations are sorted from the nearest due date to the latest", () =
   ]);
 });
 
-test("home includes current-month obligations and only the next statement for each card", () => {
+test("home includes only active obligations due in the current month", () => {
   const obligations = [
     { id: "november-statement-one", tarjetaId: "card-one", tipo: "pago_tarjeta", fechaProximoPago: "2026-11-20", activa: true },
     { id: "december-statement-one", tarjetaId: "card-one", tipo: "pago_tarjeta", fechaProximoPago: "2026-12-20", activa: true },
     { id: "november-statement-two", tarjetaId: "card-two", tipo: "pago_tarjeta", fechaProximoPago: "2026-11-15", activa: true },
     { id: "december-statement-two", tarjetaId: "card-two", tipo: "pago_tarjeta", fechaProximoPago: "2026-12-15", activa: true },
     { id: "next-month-bill", tipo: "servicio", fechaProximoPago: "2026-11-10", activa: true },
-    { id: "current-bill", tipo: "servicio", fechaProximoPago: "2026-10-30", activa: true },
-    { id: "current-statement", tipo: "pago_tarjeta", fechaProximoPago: "2026-10-25", activa: true },
-    { id: "previous-overdue", tipo: "servicio", fechaProximoPago: "2026-09-30", activa: true },
+    { id: "current-bill", tipo: "servicio", fechaProximoPago: "2026-10-30", valor: 250, activa: true },
+    { id: "current-statement", tipo: "pago_tarjeta", fechaProximoPago: "2026-10-25", valor: 400, activa: true },
+    { id: "previous-overdue", tipo: "servicio", fechaProximoPago: "2026-09-30", valor: 300, activa: true },
     { id: "paid-statement", tipo: "pago_tarjeta", fechaProximoPago: "2026-10-20", activa: false },
   ];
 
   expect(getHomePendingObligations(obligations, "2026-10-24").map(({ id }) => id)).toEqual([
     "current-statement",
     "current-bill",
-    "november-statement-two",
-    "november-statement-one",
+    "previous-overdue",
+  ]);
+});
+
+test("home projects recurring obligations and debt installments for the selected future month", () => {
+  const obligations = [
+    { id: "monthly-bill", tipo: "servicio", fechaProximoPago: "2026-10-30", diaVencimiento: 30, valor: 500, activa: true },
+    {
+      id: "debt-installment",
+      tipo: "pago_deuda",
+      fechaProximoPago: "2026-10-30",
+      diaVencimiento: 30,
+      valor: 100,
+      deudaId: "debt-1",
+      cuotas: 3,
+      valoresCuota: [100, 100, 100],
+      proximoPagoNumero: 1,
+      activa: true,
+    },
+    { id: "card-statement", tipo: "pago_tarjeta", fechaProximoPago: "2026-11-15", valor: 700, activa: true },
+    { id: "later-statement", tipo: "pago_tarjeta", fechaProximoPago: "2026-12-15", valor: 800, activa: true },
+  ];
+
+  expect(getHomePendingObligations(
+    obligations,
+    "2026-10-24",
+    "2026-11"
+  ).map(({ id, fechaProximoPago, numeroCuota }) => ({
+    id,
+    fechaProximoPago,
+    numeroCuota,
+  }))).toEqual([
+    { id: "card-statement", fechaProximoPago: "2026-11-15", numeroCuota: undefined },
+    { id: "monthly-bill", fechaProximoPago: "2026-11-30", numeroCuota: 2 },
+    { id: "debt-installment", fechaProximoPago: "2026-11-30", numeroCuota: 2 },
   ]);
 });
 

@@ -203,6 +203,21 @@ export const getCreditMovementStatementAmount = (
   }
 
   if (movement.tipo === "credito_avance") {
+    if (movement.deudaId && movement.obligacionId) {
+      const schedule = getCreditInstallmentSchedule(
+        account,
+        amount,
+        Number(movement.cuotas || 1),
+        purchaseDate
+      );
+      if (!schedule) throw new Error("CREDIT_STATEMENT_DATES_UNAVAILABLE");
+      return schedule.reduce((total, installment) =>
+        getDateKey(installment.cutoffDate) === statementCutoffDate
+          ? total + installment.amount
+          : total, 0
+      );
+    }
+
     const recordedCutoffDate = movement.fechaCorteTarjeta
       ? String(movement.fechaCorteTarjeta).slice(0, 10)
       : null;

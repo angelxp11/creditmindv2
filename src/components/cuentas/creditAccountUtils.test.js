@@ -201,7 +201,7 @@ test("credit installment schedule adds one monthly statement for each installmen
   ]);
 });
 
-test("card advances stay whole in their recorded statement even with an installments field", () => {
+test("legacy card advances stay whole in their recorded statement", () => {
   const account = { fechaCorte: 18, fechaLimitePago: 5 };
   const advance = {
     tipo: "credito_avance",
@@ -222,6 +222,24 @@ test("card advances stay whole in their recorded statement even with an installm
     new Date(2026, 9, 17, 21, 50),
     "2026-11-18"
   )).toBe(0);
+});
+
+test("financed card advances distribute their total across monthly statements", () => {
+  const account = { fechaCorte: 15, fechaLimitePago: 4 };
+  const advance = {
+    tipo: "credito_avance",
+    valor: 10000,
+    cuotas: 3,
+    deudaId: "advance-debt",
+    obligacionId: "advance-obligation",
+  };
+  const purchaseDate = new Date(2026, 9, 10);
+
+  expect([
+    getCreditMovementStatementAmount(account, advance, purchaseDate, "2026-10-15"),
+    getCreditMovementStatementAmount(account, advance, purchaseDate, "2026-11-15"),
+    getCreditMovementStatementAmount(account, advance, purchaseDate, "2026-12-15"),
+  ]).toEqual([3334, 3333, 3333]);
 });
 
 test("credit installment amounts always sum to the purchase total", () => {

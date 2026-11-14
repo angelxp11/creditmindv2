@@ -1308,6 +1308,46 @@
   font-weight: 700;
 }
 
+.home-obligations__month-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin: 14px 0 4px;
+}
+
+.home-obligations__month-nav > strong {
+  min-width: 150px;
+  color: var(--text-title);
+  font-size: 0.94rem;
+  text-align: center;
+  text-transform: capitalize;
+}
+
+.home-obligations__month-button {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color 0.18s ease, color 0.18s ease, background 0.18s ease;
+}
+
+.home-obligations__month-button:hover {
+  border-color: var(--accent-color);
+  background: var(--bg-hover);
+  color: var(--accent-color);
+}
+
+.home-obligations__month-button:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
+}
+
 .home-obligations__total {
   display: flex;
   align-items: center;
@@ -1331,6 +1371,86 @@
 .home-obligations__list {
   display: grid;
   gap: 8px;
+}
+
+.home-obligations__groups {
+  display: grid;
+  gap: 14px;
+}
+
+.home-obligations__group {
+  padding: 14px;
+  border: 1px solid var(--border-color);
+  border-left: 3px solid var(--accent-color);
+  border-radius: 14px;
+  background: var(--bg-secondary);
+}
+
+.home-obligations__group--statements {
+  border-left-color: #f59e0b;
+}
+
+.home-obligations__group--debts {
+  border-left-color: #8b5cf6;
+}
+
+.home-obligations__group-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.home-obligations__group-heading h3 {
+  margin: 0;
+  color: var(--text-title);
+  font-size: 0.9rem;
+}
+
+.home-obligations__group-heading p {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 0.74rem;
+}
+
+.home-obligations__group-summary {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 9px;
+}
+
+.home-obligations__group-summary > strong {
+  color: var(--text-title);
+  font-size: 0.9rem;
+}
+
+.home-obligations__group-summary > span {
+  display: inline-flex;
+  min-width: 24px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent-color) 14%, transparent);
+  color: var(--accent-color);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.home-obligations__group--statements .home-obligations__group-summary > span {
+  background: rgba(245, 158, 11, 0.14);
+  color: #f59e0b;
+}
+
+.home-obligations__group--debts .home-obligations__group-summary > span {
+  background: rgba(139, 92, 246, 0.14);
+  color: #8b5cf6;
+}
+
+.home-obligations__group .home-obligation {
+  background: var(--bg-card);
 }
 
 .home-obligations__paid {

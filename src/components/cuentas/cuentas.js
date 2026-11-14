@@ -218,7 +218,8 @@ const Cuentas = ({ isOpen, onClose }) => {
       formValues.tasaInteresMensual === "" || !Number.isFinite(tasaInteresMensual) || tasaInteresMensual < 0 ||
       formValues.tasaEfectivaAnual === "" || !Number.isFinite(tasaEfectivaAnual) || tasaEfectivaAnual < 0 ||
       formValues.cargoAvance === "" || !Number.isSafeInteger(cargoAvance) || cargoAvance < 0 ||
-      formValues.maximoCuotasAvance === "" || !Number.isSafeInteger(maximoCuotasAvance) || maximoCuotasAvance < 1
+      formValues.maximoCuotasAvance === "" || !Number.isSafeInteger(maximoCuotasAvance) ||
+      maximoCuotasAvance < 1 || maximoCuotasAvance > 60
     )) {
       showToast("Completa los días, tasas, cargo por avance y máximo de cuotas correctamente", "error");
       return;

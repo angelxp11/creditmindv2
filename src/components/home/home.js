@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Check, ClipboardPaste, MapPin, Receipt, X } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, ClipboardPaste, MapPin, Receipt, X } from "lucide-react";
 import { auth, db } from "../../server/api";
 import {
   collection,
@@ -164,8 +164,10 @@ const Home = () => {
   const [creditAccounts, setCreditAccounts] = useState([]);
   const [budgetedBalance, setBudgetedBalance] = useState(0);
   const [activeBudgetRows, setActiveBudgetRows] = useState([]);
-  const [pendingObligations, setPendingObligations] = useState([]);
-  const [paidCardObligationsThisMonth, setPaidCardObligationsThisMonth] = useState([]);
+  const [allObligations, setAllObligations] = useState([]);
+  const [selectedObligationMonth, setSelectedObligationMonth] = useState(
+    () => getLocalDateString().slice(0, 7)
+  );
   const [loading, setLoading] = useState(true);
   const [readingShortcut, setReadingShortcut] = useState(false);
   const [savingShortcut, setSavingShortcut] = useState(false);
@@ -226,16 +228,9 @@ const Home = () => {
         setSavingsAccounts(savings);
         setCreditAccounts(credit);
 
-        const currentMonth = getLocalDateString().slice(0, 7);
         const allObligations = obligationsSnapshot.docs
           .map((obligationDoc) => ({ id: obligationDoc.id, ...obligationDoc.data() }));
-        setPendingObligations(getHomePendingObligations(allObligations));
-        setPaidCardObligationsThisMonth(allObligations
-          .filter((obligation) => obligation.tipo === "pago_tarjeta" &&
-            !obligation.activa &&
-            !obligation.anulada &&
-            getObligationMonth(obligation.fechaUltimoPago) === currentMonth)
-          .sort((a, b) => String(b.fechaUltimoPago).localeCompare(String(a.fechaUltimoPago))));
+        setAllObligations(allObligations);
 
         if (account) {
           const [budgetsSnapshot, categoriesSnapshot, movementsSnapshot, userSnapshot] = await Promise.all([
@@ -329,18 +324,76 @@ const Home = () => {
     ? getCreditInstallmentAmounts(shortcutInstallmentTotal, shortcutInstallmentCount)
     : [];
   const shortcutMonthlyInstallment = shortcutInstallmentAmounts[0] || 0;
+  const currentDate = getLocalDateString();
+  const selectedMonthDate = new Date(`${selectedObligationMonth}-01T12:00:00`);
+  const selectedMonthLabel = selectedMonthDate.toLocaleDateString("es-CO", {
+    month: "long",
+    year: "numeric",
+  });
+  const pendingObligations = getHomePendingObligations(
+    allObligations,
+    currentDate,
+    selectedObligationMonth
+  );
+  const paidCardObligationsThisMonth = allObligations
+    .filter((obligation) =>
+      obligation.tipo === "pago_tarjeta" &&
+      !obligation.activa &&
+      !obligation.anulada &&
+      getObligationMonth(obligation.fechaUltimoPago) === selectedObligationMonth
+    )
+    .sort((a, b) => String(b.fechaUltimoPago).localeCompare(String(a.fechaUltimoPago)));
+  const changeObligationMonth = (amount) => {
+    const [year, month] = selectedObligationMonth.split("-").map(Number);
+    setSelectedObligationMonth(getLocalDateString(new Date(year, month - 1 + amount, 1)).slice(0, 7));
+  };
+  const isCardDebtInstallment = (obligation) =>
+    Boolean(obligation.deudaId && obligation.cuotas && (
+      obligation.tarjetaId ||
+      accounts.some((account) =>
+        account.id === obligation.cuentaId && account.tipoCuenta === "credito"
+      )
+    ));
+  const getObligationAmount = (obligation) => Number(
+    obligation.tipo === "pago_tarjeta"
+      ? obligation.montoPendiente ?? obligation.valor
+      : obligation.plannedAmount ?? obligation.valor
+  ) || 0;
   const totalPendingObligations = pendingObligations.reduce(
-    (total, obligation) => total + (obligation.tipo === "pago_deuda" && obligation.deudaId
+    (total, obligation) => total + (isCardDebtInstallment(obligation)
       ? 0
-      : (
-      Number(
-        obligation.tipo === "pago_tarjeta"
-          ? obligation.montoPendiente ?? obligation.valor
-          : obligation.valor
-      ) || 0
-    )),
+      : getObligationAmount(obligation)),
     0
   );
+  const obligationGroups = [
+    {
+      id: "normal",
+      title: "Obligaciones normales",
+      description: "Pagos y compromisos del mes.",
+      items: pendingObligations.filter((obligation) =>
+        obligation.tipo !== "pago_tarjeta" && !obligation.deudaId
+      ),
+    },
+    {
+      id: "statements",
+      title: "Extractos de tarjetas",
+      description: "Totales pendientes de pago en tus tarjetas.",
+      items: pendingObligations.filter((obligation) => obligation.tipo === "pago_tarjeta"),
+    },
+    {
+      id: "debts",
+      title: "Cuotas de deudas",
+      description: "Pagos programados que reducen el saldo de una deuda.",
+      items: pendingObligations.filter((obligation) =>
+        obligation.tipo !== "pago_tarjeta" && Boolean(obligation.deudaId)
+      ),
+    },
+  ].map((group) => ({
+    ...group,
+    total: group.items.reduce((total, obligation) =>
+      total + getObligationAmount(obligation), 0
+    ),
+  })).filter((group) => group.items.length > 0);
 
   const handlePasteShortcut = async () => {
     if (!navigator.clipboard?.readText) {
@@ -741,7 +794,7 @@ const Home = () => {
       });
       setActiveBudgetRows(updatedBudgetRows);
       if (saved.obligation) {
-        setPendingObligations((current) => {
+        setAllObligations((current) => {
           return sortObligationsByDueDate([
             ...current.filter((obligation) => obligation.id !== saved.obligation.id),
             saved.obligation,
@@ -968,69 +1021,108 @@ const Home = () => {
             <span className="home-savings__eyebrow">Pagos recurrentes</span>
             <h2 id="home-obligations-title">Obligaciones por pagar</h2>
             <p className="home-obligations__description">
-              Incluye pagos del mes y extractos pendientes de tus tarjetas de crédito.
+              Consulta los pagos y extractos previstos para cada mes.
             </p>
           </div>
           <span className="home-obligations__count">{pendingObligations.length}</span>
         </div>
+        <div className="home-obligations__month-nav" aria-label="Mes de las obligaciones">
+          <button
+            type="button"
+            className="home-obligations__month-button"
+            onClick={() => changeObligationMonth(-1)}
+            aria-label="Ver obligaciones del mes anterior"
+          >
+            <ChevronLeft size={18} aria-hidden="true" />
+          </button>
+          <strong aria-live="polite">{selectedMonthLabel}</strong>
+          <button
+            type="button"
+            className="home-obligations__month-button"
+            onClick={() => changeObligationMonth(1)}
+            aria-label="Ver obligaciones del mes siguiente"
+          >
+            <ChevronRight size={18} aria-hidden="true" />
+          </button>
+        </div>
         <div className="home-obligations__total">
-          <span>Total pendiente este mes</span>
+          <span>Total previsto para {selectedMonthLabel}</span>
           <strong>${formatMoney(totalPendingObligations)}</strong>
         </div>
         {pendingObligations.length === 0 ? (
-          <p className="home-empty">No tienes obligaciones pendientes para este mes.</p>
+          <p className="home-empty">No hay obligaciones pendientes para {selectedMonthLabel}.</p>
         ) : (
-          <div className="home-obligations__list">
-            {pendingObligations.map((obligation) => (
-              <article className="home-obligation" key={obligation.id}>
-                <div className="home-obligation__details">
-                  <strong>{obligation.nombre}</strong>
-                  <span>
-                    {obligation.tipo === "pago_tarjeta"
-                      ? obligation.fechaInicioCiclo
-                        ? `Ciclo de corte: ${formatObligationDate(obligation.fechaInicioCiclo)} – ${formatObligationDate(obligation.fechaCorte)}`
-                        : `Extracto con corte ${formatObligationDate(obligation.fechaCorte)}`
-                      : formatObligationSchedule(obligation)}
-                    {" · "}{String(obligation.fechaProximoPago).slice(0, 10) < getLocalDateString() ? "Venció" : "Vence"} {formatObligationDate(obligation.fechaProximoPago)}
-                    {" · "}{obligation.tipo === "pago_tarjeta"
-                      ? `${obligation.tarjetaBanco || ""} ${obligation.tarjetaNombre || ""}`.trim()
-                      : obligation.cuentaNombre}
-                    {obligation.deudaId && obligation.cuotas
-                      ? ` · Cuota ${obligation.proximoPagoNumero || 1} de ${obligation.cuotas}`
-                      : ""}
-                    {obligation.deudaId && obligation.cuotas
-                      ? " · Esta cuota ya está incluida en el extracto de la tarjeta"
-                      : ""}
-                  </span>
+          <div className="home-obligations__groups">
+            {obligationGroups.map((group) => (
+              <section
+                className={`home-obligations__group home-obligations__group--${group.id}`}
+                key={group.id}
+                aria-labelledby={`home-obligations-${group.id}`}
+              >
+                <div className="home-obligations__group-heading">
+                  <div>
+                    <h3 id={`home-obligations-${group.id}`}>{group.title}</h3>
+                    <p>{group.description}</p>
+                  </div>
+                  <div className="home-obligations__group-summary">
+                    <strong>${formatMoney(group.total)}</strong>
+                    <span>{group.items.length}</span>
+                  </div>
                 </div>
-                {obligation.tipo === "pago_tarjeta" ? (
-                  <div className="home-obligation__totals">
-                    <strong className="home-obligation__amount">
-                      Total acumulado: ${Number(obligation.valor || 0).toLocaleString("es-CO")}
-                    </strong>
-                    <span className="home-obligation__remaining">
-                      Pendiente: ${Number(obligation.montoPendiente ?? obligation.valor ?? 0).toLocaleString("es-CO")}
-                    </span>
-                  </div>
-                ) : (
-                  <div className="home-obligation__totals">
-                    <strong className="home-obligation__amount">
-                      Cuota: ${Number(obligation.valor || 0).toLocaleString("es-CO")}
-                    </strong>
-                    {obligation.deudaId && obligation.cuotas && (
-                      <span className="home-obligation__remaining">
-                        Incluida en el extracto de la tarjeta
-                      </span>
-                    )}
-                  </div>
-                )}
-              </article>
+                <div className="home-obligations__list">
+                  {group.items.map((obligation) => (
+                    <article className="home-obligation" key={obligation.id}>
+                      <div className="home-obligation__details">
+                        <strong>{obligation.nombre}</strong>
+                        <span>
+                          {obligation.tipo === "pago_tarjeta"
+                            ? obligation.fechaInicioCiclo
+                              ? `Ciclo de corte: ${formatObligationDate(obligation.fechaInicioCiclo)} – ${formatObligationDate(obligation.fechaCorte)}`
+                              : `Extracto con corte ${formatObligationDate(obligation.fechaCorte)}`
+                            : formatObligationSchedule(obligation)}
+                          {" · "}{String(obligation.fechaProximoPago).slice(0, 10) < currentDate ? "Venció" : "Vence"} {formatObligationDate(obligation.fechaProximoPago)}
+                          {" · "}{obligation.tipo === "pago_tarjeta"
+                            ? `${obligation.tarjetaBanco || ""} ${obligation.tarjetaNombre || ""}`.trim()
+                            : obligation.cuentaNombre}
+                          {obligation.deudaId && obligation.cuotas
+                            ? ` · Cuota ${obligation.numeroCuota || obligation.proximoPagoNumero || 1} de ${obligation.cuotas}`
+                            : ""}
+                          {isCardDebtInstallment(obligation)
+                            ? " · Esta cuota ya está incluida en el extracto de la tarjeta"
+                            : ""}
+                        </span>
+                      </div>
+                      {obligation.tipo === "pago_tarjeta" ? (
+                        <div className="home-obligation__totals">
+                          <strong className="home-obligation__amount">
+                            Total acumulado: ${Number(obligation.valor || 0).toLocaleString("es-CO")}
+                          </strong>
+                          <span className="home-obligation__remaining">
+                            Pendiente: ${Number(obligation.montoPendiente ?? obligation.valor ?? 0).toLocaleString("es-CO")}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="home-obligation__totals">
+                          <strong className="home-obligation__amount">
+                            Cuota: ${formatMoney(getObligationAmount(obligation))}
+                          </strong>
+                          {isCardDebtInstallment(obligation) && (
+                            <span className="home-obligation__remaining">
+                              Incluida en el extracto de la tarjeta
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </article>
+                  ))}
+                </div>
+              </section>
             ))}
           </div>
         )}
         {paidCardObligationsThisMonth.length > 0 && (
           <div className="home-obligations__paid">
-            <h3>Extractos de tarjeta pagados este mes</h3>
+            <h3>Extractos pagados en {selectedMonthLabel}</h3>
             <div className="home-obligations__list">
               {paidCardObligationsThisMonth.map((obligation) => (
                 <article className="home-obligation home-obligation--paid" key={obligation.id}>

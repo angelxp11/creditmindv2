@@ -409,34 +409,32 @@ export const sortObligationsByDueDate = (obligations) =>
     return firstDate.localeCompare(secondDate);
   });
 
-export const getHomePendingObligations = (obligations, today = getLocalDateString()) => {
-  const currentMonth = today.slice(0, 7);
-  const activeObligations = obligations.filter((obligation) =>
-    obligation.activa && !obligation.anulada && obligation.fechaProximoPago
-  );
-  const nextCardStatements = new Map();
+export const getHomePendingObligations = (
+  obligations,
+  today = getLocalDateString(),
+  targetMonth = today.slice(0, 7)
+) => {
+  const [year, month] = targetMonth.split("-").map(Number);
+  if (!year || !month) return [];
+  const throughDate = getLocalDateString(new Date(year, month, 0));
 
-  activeObligations
+  const occurrences = obligations
     .filter((obligation) =>
-      obligation.tipo === "pago_tarjeta" &&
-      String(obligation.fechaProximoPago).slice(0, 7) > currentMonth
+      obligation.activa && !obligation.anulada && obligation.fechaProximoPago
     )
-    .forEach((obligation) => {
-      const cardId = obligation.tarjetaId || obligation.id;
-      const currentNextStatement = nextCardStatements.get(cardId);
-      if (!currentNextStatement ||
-        String(obligation.fechaProximoPago) < String(currentNextStatement.fechaProximoPago)) {
-        nextCardStatements.set(cardId, obligation);
+    .flatMap((obligation) => {
+      if (obligation.tipo === "pago_tarjeta") {
+        return getObligationDueDateString(obligation.fechaProximoPago).slice(0, 7) === targetMonth
+          ? [obligation]
+          : [];
       }
+      return getScheduledObligationOccurrences(obligation, today, throughDate)
+        .filter((occurrence) =>
+          getObligationDueDateString(occurrence.fechaProximoPago).slice(0, 7) === targetMonth
+        );
     });
 
-  const upcomingCardStatements = new Set(nextCardStatements.values());
-  return sortObligationsByDueDate(
-    activeObligations.filter((obligation) => {
-      if (String(obligation.fechaProximoPago).slice(0, 7) === currentMonth) return true;
-      return upcomingCardStatements.has(obligation);
-    })
-  );
+  return sortObligationsByDueDate(occurrences);
 };
 
 export const getDebtTotalAmount = (obligation) => {

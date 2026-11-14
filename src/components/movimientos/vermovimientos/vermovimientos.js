@@ -58,11 +58,14 @@ const formatMoney = (value) => {
  */
 const isIngreso = (m, accountId) =>
   (m.tipo === "transferencia" && m.cuentaDestinoId === accountId) ||
+  (m.tipo === "credito_avance" && m.cuentaDestinoId === accountId) ||
   (m.descripcion && !m.establecimiento && m.tipo !== "pago_deuda" && m.tipo !== "transferencia");
 
 const getMovementAmount = (movement, accountId) =>
   movement.tipo === "transferencia" && movement.cuentaDestinoId === accountId
     ? Number(movement.valorDestino ?? movement.valor)
+    : movement.tipo === "credito_avance" && movement.cuentaDestinoId === accountId
+    ? Number(movement.valorAvance ?? movement.valor)
     : Number(movement.valor);
 
 const isPagoDeuda = (m) => m.tipo === "pago_deuda";
@@ -366,10 +369,10 @@ const VerMovimientos = ({ isOpen, onClose }) => {
         ? `¿Revertir esta liquidación? Se devolverán $${formatMoney(movimiento.valor)} a la alcancía y se descontarán $${formatMoney(movimiento.valorDestino)} del destino.`
         : isTransfer
         ? `¿Eliminar esta transferencia? Se devolverán $${formatMoney(movimiento.valor)} al origen y se descontarán del destino.`
+        : isCreditAdvance
+        ? `¿Eliminar este avance? Se devolverán $${formatMoney(movimiento.valor)} al cupo de la tarjeta${movimiento.cuentaDestinoId ? ` y se descontarán $${formatMoney(movimiento.valorAvance ?? movimiento.valor)} de la cuenta receptora` : ""}${movimiento.deudaId ? " y se eliminarán la deuda y sus cuotas" : ""}.`
         : isIncomeMovement
         ? `¿Eliminar este ingreso? Se descontarán $${formatMoney(movimiento.valor)} de la cuenta.`
-        : isCreditAdvance
-        ? `¿Eliminar este avance? Se devolverán $${formatMoney(movimiento.valor)} al cupo de la tarjeta.`
         : isCreditPurchase && Number(movimiento.cuotas || 1) === 1
         ? `¿Eliminar esta compra? Se descontará del extracto de la tarjeta y se devolverá $${formatMoney(movimiento.valor)} al cupo.`
         : movimiento.tipo === "credito_compra" && movimiento.deudaId
@@ -390,7 +393,7 @@ const VerMovimientos = ({ isOpen, onClose }) => {
       if (isCreditPurchase || isCreditAdvance) {
         const accountId = movimiento.cuentaId || selectedCuentaId;
         const accountRef = doc(db, "cuentas", accountId);
-        if (isCreditPurchase && movimiento.deudaId) {
+        if (movimiento.deudaId) {
           const userId = auth.currentUser?.uid;
           if (!userId || !movimiento.id || !accountId) {
             throw new Error("CREDIT_DEBT_UNAVAILABLE");
@@ -493,7 +496,12 @@ const VerMovimientos = ({ isOpen, onClose }) => {
               linkedStatements.map(({ ref }) => transaction.get(ref))
             );
             const linkedAccountIds = [...new Set(
-              linkedPayments.map((payment) => payment.cuentaId).filter(Boolean)
+              [
+                ...linkedPayments.map((payment) => payment.cuentaId),
+                ...(isCreditAdvance && movimiento.cuentaDestinoId
+                  ? [movimiento.cuentaDestinoId]
+                  : []),
+              ].filter(Boolean)
             )];
             const linkedAccountSnapshots = await Promise.all(linkedAccountIds.map((id) =>
               id === accountId
@@ -544,6 +552,30 @@ const VerMovimientos = ({ isOpen, onClose }) => {
                 });
               }
             });
+
+            if (isCreditAdvance && movimiento.cuentaDestinoId) {
+              const destinationAccount = accountDataById.get(movimiento.cuentaDestinoId);
+              const advanceValue = Number(movimiento.valorAvance ?? movimiento.valor);
+              if (!destinationAccount ||
+                destinationAccount.usuarioId !== userId ||
+                destinationAccount.tipoCuenta === "credito" ||
+                movimiento.cuentaDestinoId === accountId ||
+                !Number.isSafeInteger(advanceValue) || advanceValue <= 0) {
+                throw new Error("ADVANCE_DESTINATION_INVALID");
+              }
+              const currentBalance = Number(
+                accountChanges.get(movimiento.cuentaDestinoId)?.saldo ??
+                  destinationAccount.saldo ??
+                  0
+              );
+              if (!Number.isSafeInteger(currentBalance) || currentBalance < advanceValue) {
+                throw new Error("ADVANCE_DESTINATION_BALANCE_INSUFFICIENT");
+              }
+              accountChanges.set(movimiento.cuentaDestinoId, {
+                ...accountChanges.get(movimiento.cuentaDestinoId),
+                saldo: currentBalance - advanceValue,
+              });
+            }
 
             accountChanges.forEach((changes, id) => {
               transaction.update(doc(db, "cuentas", id), {
@@ -602,7 +634,9 @@ const VerMovimientos = ({ isOpen, onClose }) => {
             item.id !== movimiento.id && !deletedPaymentIds.includes(item.id)
           ));
           setDebts((previous) => previous.filter((debt) => debt.id !== movimiento.deudaId));
-          showToast("Compra revertida; se eliminaron la deuda y su obligación", "success");
+          showToast(isCreditAdvance
+            ? "Avance revertido; se eliminaron la deuda, sus cuotas y el dinero de la cuenta receptora"
+            : "Compra revertida; se eliminaron la deuda y su obligación", "success");
           return;
         }
 
@@ -696,17 +730,54 @@ const VerMovimientos = ({ isOpen, onClose }) => {
           : null;
         let availableAfter = 0;
         let debtAfter = 0;
+        let destinationBalanceAfter = null;
+        const destinationRef = isCreditAdvance && movimiento.cuentaDestinoId
+          ? doc(db, "cuentas", movimiento.cuentaDestinoId)
+          : null;
+        const userId = auth.currentUser?.uid;
         await runTransaction(db, async (transaction) => {
           const accountSnapshot = await transaction.get(accountRef);
           if (!accountSnapshot.exists()) throw new Error("CUENTA_NO_ENCONTRADA");
+          const destinationSnapshot = destinationRef
+            ? await transaction.get(destinationRef)
+            : null;
+          if (destinationRef && !destinationSnapshot.exists()) {
+            throw new Error("ADVANCE_DESTINATION_NOT_FOUND");
+          }
           const obligationSnapshot = obligationRef
             ? await transaction.get(obligationRef)
             : null;
           const accountData = accountSnapshot.data();
+          if (isCreditAdvance && (
+            !userId ||
+            accountData.usuarioId !== userId ||
+            accountData.tipoCuenta !== "credito"
+          )) {
+            throw new Error("ADVANCE_ACCOUNT_INVALID");
+          }
           const value = Number(movimiento.valor);
           const creditChanges = applyCreditPayment(accountData, value);
           availableAfter = creditChanges.saldo;
           debtAfter = creditChanges.deudaActual;
+          if (destinationSnapshot) {
+            const destinationData = destinationSnapshot.data();
+            const advanceValue = Number(movimiento.valorAvance ?? movimiento.valor);
+            if (!userId || destinationData.usuarioId !== userId ||
+              destinationData.tipoCuenta === "credito" ||
+              movimiento.cuentaDestinoId === accountId ||
+              !Number.isSafeInteger(advanceValue) || advanceValue <= 0) {
+              throw new Error("ADVANCE_DESTINATION_INVALID");
+            }
+            const destinationBalance = Number(destinationData.saldo || 0);
+            if (!Number.isSafeInteger(destinationBalance) || destinationBalance < advanceValue) {
+              throw new Error("ADVANCE_DESTINATION_BALANCE_INSUFFICIENT");
+            }
+            destinationBalanceAfter = destinationBalance - advanceValue;
+            transaction.update(destinationRef, {
+              saldo: destinationBalanceAfter,
+              ultimaActualizacion: new Date(),
+            });
+          }
           transaction.update(accountRef, {
             saldo: availableAfter,
             deudaActual: debtAfter,
@@ -730,9 +801,15 @@ const VerMovimientos = ({ isOpen, onClose }) => {
           transaction.delete(doc(db, "movimientos", movimiento.id));
         });
 
-        setAccounts((previous) => previous.map((account) => account.id === movimiento.cuentaId
-          ? { ...account, saldo: availableAfter, deudaActual: debtAfter }
-          : account));
+        setAccounts((previous) => previous.map((account) => {
+          if (account.id === movimiento.cuentaId) {
+            return { ...account, saldo: availableAfter, deudaActual: debtAfter };
+          }
+          if (destinationRef && account.id === movimiento.cuentaDestinoId) {
+            return { ...account, saldo: destinationBalanceAfter };
+          }
+          return account;
+        }));
         if (movimiento._source === "userId") {
           setMovementsById((previous) => previous.filter((item) => item.id !== movimiento.id));
         } else {
@@ -1054,14 +1131,20 @@ const VerMovimientos = ({ isOpen, onClose }) => {
       showToast(
         error.message === "SALDO_DESTINO_INSUFICIENTE"
           ? "No se puede revertir: el destino ya no tiene ese saldo disponible"
+          : error.message === "ADVANCE_DESTINATION_BALANCE_INSUFFICIENT"
+          ? "No se puede revertir el avance porque la cuenta receptora no tiene saldo suficiente"
           : error.message === "SALDO_INGRESO_INSUFICIENTE"
           ? "No se puede eliminar: la cuenta no tiene saldo suficiente para revertir el ingreso"
           : error.message === "CREDIT_PURCHASE_ALREADY_SETTLED"
-          ? "No se puede revertir: parte de la deuda de la tarjeta ya fue pagada por fuera de esta obligación"
+          ? isCreditAdvance
+            ? "No se puede revertir: parte de la deuda del avance ya fue pagada en los extractos"
+            : "No se puede revertir: parte de la deuda de la tarjeta ya fue pagada por fuera de esta obligación"
           : error.message === "CREDIT_DEBT_UNAVAILABLE" ||
             error.message === "CREDIT_OBLIGATION_UNAVAILABLE" ||
             error.message === "CREDIT_PAYMENT_ACCOUNT_UNAVAILABLE"
           ? "No se pudo encontrar la deuda, su obligación o una cuenta asociada al pago"
+          : error.message === "ADVANCE_DESTINATION_BALANCE_INSUFFICIENT"
+          ? "No se puede revertir el avance porque la cuenta receptora no tiene saldo suficiente"
           : error.message === "OBLIGATION_PAYMENT_UNAVAILABLE"
           ? "No se pudo encontrar la obligación, su deuda o una cuenta asociada al pago"
           : error.message === "INVALID_OBLIGATION_PAYMENT"
