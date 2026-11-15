@@ -1,17 +1,17 @@
 {
   "files": {
     "main.css": "/creditmindv2/static/css/main.ba3ce358.css",
-    "main.js": "/creditmindv2/static/js/main.db89605c.js",
+    "main.js": "/creditmindv2/static/js/main.fc0cfd7e.js",
     "static/media/credito.png": "/creditmindv2/static/media/credito.077373ae4c0cf094bae4.png",
     "static/media/daviplata.png": "/creditmindv2/static/media/daviplata.99f6436b59494241b1d8.png",
     "static/media/ahorros.png": "/creditmindv2/static/media/ahorros.2cc7cde038ddada91886.png",
     "static/media/debito.png": "/creditmindv2/static/media/debito.00d189217c1e5ef345e7.png",
     "index.html": "/creditmindv2/index.html",
     "main.ba3ce358.css.map": "/creditmindv2/static/css/main.ba3ce358.css.map",
-    "main.db89605c.js.map": "/creditmindv2/static/js/main.db89605c.js.map"
+    "main.fc0cfd7e.js.map": "/creditmindv2/static/js/main.fc0cfd7e.js.map"
   },
   "entrypoints": [
     "static/css/main.ba3ce358.css",
-    "static/js/main.db89605c.js"
+    "static/js/main.fc0cfd7e.js"
   ]
 }
