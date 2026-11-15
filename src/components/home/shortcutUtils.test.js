@@ -15,7 +15,7 @@ const validShortcut = JSON.stringify([{
   comercio: "Entrada de atajo",
   importe: 12500,
   tarjeta: "Visa principal",
-  fecha_hora: "2026-10-23T13:45:00-05:00",
+  fecha_hora: "2026-11-15T13:28:14-05:00",
   ubicacion: { latitud: 4.711, longitud: -74.0721 },
 }]);
 
@@ -25,18 +25,18 @@ describe("parseShortcutMovement", () => {
       establecimiento: "ENTRADA DE ATAJO",
       valor: 12500,
       tarjeta: "Visa principal",
-      fechaHora: "2026-10-23T13:45:00-05:00",
+      fechaHora: "2026-11-15T13:28:14-05:00",
       ubicacion: { latitud: 4.711, longitud: -74.0721 },
     });
   });
 
-  it("accepts the shortcut's localized currency amount and date format", () => {
+  it("accepts a localized currency amount with an ISO 8601 date and timezone", () => {
     const shortcutOutput = `[
       {
         "comercio": "KFC",
         "importe": $ 3.200,
         "tarjeta": "Visa Débito",
-        "fecha_hora": "23/10/2026, 17:39",
+        "fecha_hora": "2026-10-23T17:39:00-05:00",
         "ubicacion": {
           "latitud": 7.100471656254416,
           "longitud": -73.10723809468608
@@ -48,17 +48,24 @@ describe("parseShortcutMovement", () => {
     expect(parsed).toMatchObject({
       establecimiento: "KFC",
       valor: 3200,
+      fechaHora: "2026-10-23T17:39:00-05:00",
       tarjeta: "Visa Débito",
       ubicacion: { latitud: 7.100471656254416, longitud: -73.10723809468608 },
     });
-    expect(new Date(parsed.fechaHora).toLocaleString("es-CO", {
-      day: "2-digit",
-      month: "2-digit",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      hourCycle: "h23",
-    })).toBe("23/10/2026, 17:39");
+  });
+
+  it("rejects dates without an ISO 8601 timezone", () => {
+    const shortcut = JSON.parse(validShortcut);
+    shortcut[0].fecha_hora = "2026-10-23T17:39:00";
+
+    expect(() => parseShortcutMovement(JSON.stringify(shortcut))).toThrow("fecha y hora");
+  });
+
+  it("rejects localized date formats", () => {
+    const shortcut = JSON.parse(validShortcut);
+    shortcut[0].fecha_hora = "23/10/2026, 17:39";
+
+    expect(() => parseShortcutMovement(JSON.stringify(shortcut))).toThrow("fecha y hora");
   });
 
   it("rejects invalid JSON", () => {

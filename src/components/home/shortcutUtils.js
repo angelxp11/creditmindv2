@@ -15,25 +15,34 @@ const parseShortcutAmount = (value) => {
 const parseShortcutDate = (value) => {
   if (typeof value !== "string" || !value.trim()) return null;
 
-  const match = value.trim().match(
-    /^(\d{1,2})\/(\d{1,2})\/(\d{4}),?\s+(\d{1,2}):(\d{2})$/
+  const dateTime = value.trim();
+  const match = dateTime.match(
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-](\d{2}):(\d{2}))$/
   );
-  if (match) {
-    const [day, month, year, hour, minute] = match.slice(1).map(Number);
-    const localDate = new Date(year, month - 1, day, hour, minute);
-    if (
-      localDate.getFullYear() !== year ||
-      localDate.getMonth() !== month - 1 ||
-      localDate.getDate() !== day ||
-      localDate.getHours() !== hour ||
-      localDate.getMinutes() !== minute
-    ) {
-      return null;
-    }
-    return localDate.toISOString();
+  if (!match) return null;
+
+  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
+  const isLeapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = [31, isLeapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  const offsetHour = Number(match[9] || 0);
+  const offsetMinute = Number(match[10] || 0);
+
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > daysInMonth ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59 ||
+    offsetHour > 23 ||
+    offsetMinute > 59 ||
+    Number.isNaN(new Date(dateTime).getTime())
+  ) {
+    return null;
   }
 
-  return Number.isNaN(new Date(value).getTime()) ? null : value;
+  return dateTime;
 };
 
 export const parseShortcutMovement = (clipboardText) => {
