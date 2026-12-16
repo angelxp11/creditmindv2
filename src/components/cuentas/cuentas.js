@@ -1106,7 +1106,7 @@ const Cuentas = ({ isOpen, onClose }) => {
                               className="cuentas-actions__item"
                               type="button"
                               role="menuitem"
-                              disabled={loading || account.esDefault}
+                              disabled={loading}
                               onClick={() => handleEdit(account)}
                             >
                               Editar cuenta

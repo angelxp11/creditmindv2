@@ -944,6 +944,83 @@ const VerMovimientos = ({ isOpen, onClose }) => {
         return;
       }
 
+      if (
+        movimiento.origen === "obligacion" &&
+        Array.isArray(movimiento.reversionObligacion?.obligaciones) &&
+        movimiento.reversionObligacion.obligaciones.length > 1
+      ) {
+        const user = auth.currentUser;
+        const accountId = movimiento.cuentaId || selectedCuentaId;
+        const accountRef = doc(db, "cuentas", accountId);
+        const obligationsToRestore = movimiento.reversionObligacion.obligaciones;
+        let accountBalanceAfter = 0;
+        if (!user) throw new Error("USUARIO_NO_AUTENTICADO");
+
+        await runTransaction(db, async (transaction) => {
+          const [accountSnapshot, ...obligationSnapshots] = await Promise.all([
+            transaction.get(accountRef),
+            ...obligationsToRestore.map((item) =>
+              transaction.get(doc(db, "obligaciones", item.id))
+            ),
+          ]);
+          if (!accountSnapshot.exists()) throw new Error("OBLIGATION_PAYMENT_UNAVAILABLE");
+          const accountData = accountSnapshot.data();
+          if (accountData.usuarioId !== user.uid) {
+            throw new Error("OBLIGATION_PAYMENT_UNAVAILABLE");
+          }
+          const amount = Number(movimiento.valor || 0);
+          const balance = Number(accountData.saldo || 0);
+          accountBalanceAfter = balance + amount;
+          if (
+            !Number.isSafeInteger(amount) || amount <= 0 ||
+            !Number.isSafeInteger(balance) ||
+            !Number.isSafeInteger(accountBalanceAfter)
+          ) {
+            throw new Error("INVALID_OBLIGATION_PAYMENT");
+          }
+
+          obligationsToRestore.forEach((item, index) => {
+            const snapshot = obligationSnapshots[index];
+            if (
+              !snapshot.exists() ||
+              snapshot.data().usuarioId !== user.uid ||
+              !item.obligacion?.values
+            ) {
+              throw new Error("OBLIGATION_PAYMENT_UNAVAILABLE");
+            }
+          });
+          transaction.update(accountRef, {
+            saldo: accountBalanceAfter,
+            ultimaActualizacion: serverTimestamp(),
+          });
+          obligationsToRestore.forEach((item) => {
+            const updates = {
+              ...item.obligacion.values,
+              ...(item.obligacion.missing || []).reduce((result, field) => {
+                result[field] = deleteField();
+                return result;
+              }, {}),
+              ultimaActualizacion: serverTimestamp(),
+            };
+            transaction.update(doc(db, "obligaciones", item.id), updates);
+          });
+          transaction.delete(doc(db, "movimientos", movimiento.id));
+        });
+
+        setAccounts((previous) => previous.map((account) =>
+          account.id === accountId
+            ? { ...account, saldo: accountBalanceAfter }
+            : account
+        ));
+        if (movimiento._source === "userId") {
+          setMovementsById((previous) => previous.filter((item) => item.id !== movimiento.id));
+        } else {
+          setMovementsByUsuarioId((previous) => previous.filter((item) => item.id !== movimiento.id));
+        }
+        showToast("Pago agrupado revertido; se restauraron las obligaciones y el saldo", "success");
+        return;
+      }
+
       if (movimiento.origen === "obligacion" && movimiento.obligacionId) {
         const user = auth.currentUser;
         const accountId = movimiento.cuentaId || selectedCuentaId;

@@ -127,6 +127,10 @@ const Obligaciones = ({ isOpen, onClose }) => {
 	const [statementGeneratorOpen, setStatementGeneratorOpen] = useState(false);
 	const [statementAccountId, setStatementAccountId] = useState("");
 	const [statementCycleKey, setStatementCycleKey] = useState("");
+	const [editingGroupId, setEditingGroupId] = useState("");
+	const [groupName, setGroupName] = useState("");
+	const [groupDueDate, setGroupDueDate] = useState(getLocalDateString());
+	const [groupMemberIds, setGroupMemberIds] = useState([]);
 
 	useEffect(() => {
 		if (!isOpen) return;
@@ -169,6 +173,10 @@ const Obligaciones = ({ isOpen, onClose }) => {
 		setStatementGeneratorOpen(false);
 		setStatementAccountId("");
 		setStatementCycleKey("");
+		setEditingGroupId("");
+		setGroupName("");
+		setGroupDueDate(getLocalDateString());
+		setGroupMemberIds([]);
 		fetchData();
 	}, [isOpen]);
 
@@ -586,6 +594,14 @@ const Obligaciones = ({ isOpen, onClose }) => {
 			const secondDueDay = form.frecuencia === "quincenal"
 				? Number(secondPaymentDate.slice(-2))
 				: null;
+			const releasedGroupId = existingObligation?.grupoPagoId &&
+				(form.frecuencia !== "mensual" || Boolean(form.deudaId) ||
+					dueDate !== existingObligation.fechaProximoPago)
+				? existingObligation.grupoPagoId
+				: "";
+			const releasedGroupMembers = releasedGroupId
+				? obligations.filter((item) => item.grupoPagoId === releasedGroupId && item.id !== obligationId)
+				: [];
 
 			const updatedData = await runTransaction(db, async (transaction) => {
 				const obligationSnapshot = editingId ? await transaction.get(obligationRef) : null;
@@ -596,6 +612,21 @@ const Obligaciones = ({ isOpen, onClose }) => {
 				const debtSnapshots = await Promise.all(debtIds.map((debtId) =>
 					transaction.get(doc(db, "deudas", debtId))
 				));
+				const groupSnapshots = await Promise.all(releasedGroupMembers.map((member) =>
+					transaction.get(doc(db, "obligaciones", member.id))
+				));
+				groupSnapshots.forEach((snapshot, index) => {
+					if (!snapshot.exists() || snapshot.data().usuarioId !== user.uid) {
+						throw new Error("OBLIGATION_GROUP_UNAVAILABLE");
+					}
+					if (snapshot.data().grupoPagoId === releasedGroupId) {
+						transaction.update(doc(db, "obligaciones", releasedGroupMembers[index].id), {
+							grupoPagoId: deleteField(),
+							grupoPagoNombre: deleteField(),
+							ultimaActualizacion: serverTimestamp(),
+						});
+					}
+				});
 				const debtDataById = new Map(debtIds.map((debtId, index) => [
 					debtId,
 					debtSnapshots[index]?.exists() ? debtSnapshots[index].data() : null,
@@ -642,8 +673,16 @@ const Obligaciones = ({ isOpen, onClose }) => {
 							? Number(existingObligation.proximoPagoNumero || 1)
 							: 1,
 					ultimaActualizacion: serverTimestamp(),
+					...(releasedGroupId ? {
+						grupoPagoId: deleteField(),
+						grupoPagoNombre: deleteField(),
+					} : {}),
 				};
 				const localData = { ...data };
+				if (releasedGroupId) {
+					delete localData.grupoPagoId;
+					delete localData.grupoPagoNombre;
+				}
 				if (targetDebt) {
 					const debtBalance = Number(targetDebt.montoRestante ?? targetDebt.monto ?? 0);
 					const installmentAmounts = getDebtInstallmentAmounts(
@@ -710,10 +749,18 @@ const Obligaciones = ({ isOpen, onClose }) => {
 				return localData;
 			});
 			setObligations((current) => {
-				const next = [
-					...current.filter((item) => item.id !== obligationId),
-					{ ...existingObligation, ...updatedData, id: obligationId },
-				];
+				const next = current.map((item) => releasedGroupMembers.some((member) =>
+					member.id === item.id
+				) ? { ...item, grupoPagoId: undefined, grupoPagoNombre: undefined } : item)
+					.filter((item) => item.id !== obligationId);
+				next.push({
+					...existingObligation,
+					...updatedData,
+					...(releasedGroupId
+						? { grupoPagoId: undefined, grupoPagoNombre: undefined }
+						: {}),
+					id: obligationId,
+				});
 				return next.sort((first, second) =>
 					String(first.fechaProximoPago).localeCompare(String(second.fechaProximoPago))
 				);
@@ -921,7 +968,7 @@ const Obligaciones = ({ isOpen, onClose }) => {
 		setLoading(true);
 		try {
 			const obligationRef = doc(db, "obligaciones", obligation.id);
-			const active = await runTransaction(db, async (transaction) => {
+			const result = await runTransaction(db, async (transaction) => {
 				const obligationSnapshot = await transaction.get(obligationRef);
 				if (!obligationSnapshot.exists() || obligationSnapshot.data().usuarioId !== user.uid) {
 					throw new Error("OBLIGATION_UNAVAILABLE");
@@ -935,13 +982,46 @@ const Obligaciones = ({ isOpen, onClose }) => {
 						throw new Error("DEBT_ALREADY_PAID");
 					}
 				}
-				transaction.update(obligationRef, { activa: nextActive });
-				return nextActive;
+				const groupMembers = currentObligation.grupoPagoId
+					? obligations.filter((item) =>
+						item.grupoPagoId === currentObligation.grupoPagoId && item.id !== obligation.id
+					)
+					: [];
+				const groupSnapshots = await Promise.all(groupMembers.map((member) =>
+					transaction.get(doc(db, "obligaciones", member.id))
+				));
+				groupSnapshots.forEach((snapshot, index) => {
+					if (!snapshot.exists() || snapshot.data().usuarioId !== user.uid) {
+						throw new Error("OBLIGATION_GROUP_UNAVAILABLE");
+					}
+				});
+				transaction.update(obligationRef, {
+					activa: nextActive,
+					...(currentObligation.grupoPagoId ? {
+						grupoPagoId: deleteField(),
+						grupoPagoNombre: deleteField(),
+					} : {}),
+				});
+				groupSnapshots.forEach((snapshot, index) => {
+					if (snapshot.data().grupoPagoId === currentObligation.grupoPagoId) {
+						transaction.update(doc(db, "obligaciones", groupMembers[index].id), {
+							grupoPagoId: deleteField(),
+							grupoPagoNombre: deleteField(),
+							ultimaActualizacion: serverTimestamp(),
+						});
+					}
+				});
+				return {
+					active: nextActive,
+					groupId: currentObligation.grupoPagoId || "",
+				};
 			});
 			setObligations((current) => current.map((item) => item.id === obligation.id
-				? { ...item, activa: active }
-				: item));
-			showToast(active ? "Obligación reactivada" : "Obligación pausada", "success");
+				? { ...item, activa: result.active, grupoPagoId: undefined, grupoPagoNombre: undefined }
+				: result.groupId && item.grupoPagoId === result.groupId
+					? { ...item, grupoPagoId: undefined, grupoPagoNombre: undefined }
+					: item));
+			showToast(result.active ? "Obligación reactivada" : "Obligación pausada", "success");
 		} catch (error) {
 			console.error("Error actualizando obligación:", error);
 			showToast(error.message === "DEBT_ALREADY_PAID"
@@ -966,6 +1046,17 @@ const Obligaciones = ({ isOpen, onClose }) => {
 			} else {
 				const batch = writeBatch(db);
 				batch.delete(doc(db, "obligaciones", obligation.id));
+				if (obligation.grupoPagoId) {
+					obligations
+						.filter((item) => item.grupoPagoId === obligation.grupoPagoId && item.id !== obligation.id)
+						.forEach((member) => {
+							batch.update(doc(db, "obligaciones", member.id), {
+								grupoPagoId: deleteField(),
+								grupoPagoNombre: deleteField(),
+								ultimaActualizacion: serverTimestamp(),
+							});
+						});
+				}
 				if (obligation.deudaId) {
 					batch.update(doc(db, "deudas", obligation.deudaId), {
 						obligacionId: deleteField(),
@@ -974,7 +1065,11 @@ const Obligaciones = ({ isOpen, onClose }) => {
 				}
 				await batch.commit();
 			}
-			setObligations((current) => current.filter((item) => item.id !== obligation.id));
+			setObligations((current) => current
+				.filter((item) => item.id !== obligation.id)
+				.map((item) => item.grupoPagoId === obligation.grupoPagoId && obligation.grupoPagoId
+					? { ...item, grupoPagoId: undefined, grupoPagoNombre: undefined }
+					: item));
 			showToast(isCardStatement ? "Extracto de tarjeta eliminado" : "Obligación eliminada", "success");
 		} catch (error) {
 			console.error("Error eliminando obligación:", error);
@@ -1001,6 +1096,65 @@ const Obligaciones = ({ isOpen, onClose }) => {
 	};
 
 	const uniqueObligations = getUniqueDebtObligations(obligations);
+	const obligationGroups = [...new Set(obligations
+		.map((obligation) => obligation.grupoPagoId)
+		.filter(Boolean))]
+		.map((id) => {
+			const members = obligations.filter((obligation) => obligation.grupoPagoId === id);
+			return {
+				id,
+				name: members[0]?.grupoPagoNombre || "Factura agrupada",
+				members,
+			};
+		});
+	const groupableObligations = uniqueObligations.filter((obligation) =>
+		obligation.activa &&
+		!obligation.anulada &&
+		obligation.tipo !== "pago_tarjeta" &&
+		!obligation.deudaId &&
+		(obligation.frecuencia || "mensual") === "mensual"
+	);
+	const collapseObligationGroups = (items) => {
+		const result = [];
+		const renderedGroupIds = new Set();
+		items.forEach((obligation) => {
+			if (!obligation.grupoPagoId) {
+				result.push(obligation);
+				return;
+			}
+			if (renderedGroupIds.has(obligation.grupoPagoId)) return;
+			renderedGroupIds.add(obligation.grupoPagoId);
+			const members = items.filter((item) =>
+				item.grupoPagoId === obligation.grupoPagoId
+			);
+			if (members.length < 2) {
+				result.push(obligation);
+				return;
+			}
+			const accountNames = [...new Set(members.map((item) => item.cuentaNombre).filter(Boolean))];
+			const amount = members.reduce((total, item) => total + Number(item.valor || 0), 0);
+			result.push({
+				...obligation,
+				id: obligation.grupoPagoId,
+				nombre: obligation.grupoPagoNombre || "Factura agrupada",
+				valor: amount,
+				plannedAmount: members.reduce(
+					(total, item) => total + Number(item.plannedAmount ?? item.valor ?? 0),
+					0
+				),
+				shortfall: members.reduce((total, item) => total + Number(item.shortfall || 0), 0),
+				planId: obligation.planId
+					? `${obligation.grupoPagoId}-${obligation.fechaProximoPago}`
+					: undefined,
+				cuentaNombre: accountNames.length > 1 ? "Varias cuentas" : accountNames[0] || "",
+				miembrosGrupo: members,
+			});
+		});
+		return result;
+	};
+	const selectedGroupTotal = groupableObligations
+		.filter((obligation) => groupMemberIds.includes(obligation.id))
+		.reduce((total, obligation) => total + Number(obligation.valor || 0), 0);
 	const activeRegularObligations = sortObligationsByAmount(uniqueObligations.filter((obligation) =>
 		obligation.tipo !== "pago_tarjeta" && obligation.activa
 	));
@@ -1018,11 +1172,176 @@ const Obligaciones = ({ isOpen, onClose }) => {
 		compensateIncomeSurplus
 	);
 	const monthlyCommitment = getMonthlyCommitmentSummary(
-		[...activeRegularObligations, ...activeCardStatements],
+		collapseObligationGroups([...activeRegularObligations, ...activeCardStatements]),
 		recurringIncomes
 	);
 
-	const renderObligationRows = (items) => items.map((obligation) => (
+	const selectObligationGroup = (groupId) => {
+		setEditingGroupId(groupId);
+		if (!groupId) {
+			setGroupName("");
+			setGroupDueDate(getLocalDateString());
+			setGroupMemberIds([]);
+			return;
+		}
+		const group = obligationGroups.find((item) => item.id === groupId);
+		setGroupName(group?.name || "");
+		setGroupDueDate(group?.members[0]?.fechaProximoPago || getLocalDateString());
+		setGroupMemberIds(group?.members.map((item) => item.id) || []);
+	};
+
+	const toggleGroupMember = (obligationId) => {
+		setGroupMemberIds((current) => current.includes(obligationId)
+			? current.filter((id) => id !== obligationId)
+			: [...current, obligationId]);
+	};
+
+	const saveObligationGroup = async (event) => {
+		event.preventDefault();
+		const user = auth.currentUser;
+		const normalizedName = groupName.trim().toUpperCase();
+		const uniqueMemberIds = [...new Set(groupMemberIds)];
+		if (!user) {
+			showToast("Necesitas iniciar sesión", "error");
+			return;
+		}
+		if (!normalizedName || !groupDueDate || uniqueMemberIds.length < 2) {
+			showToast("Asigna un nombre, una fecha y selecciona al menos dos obligaciones", "error");
+			return;
+		}
+
+		const targetGroupId = editingGroupId || doc(collection(db, "obligaciones")).id;
+		const previousMembers = editingGroupId
+			? obligations.filter((item) => item.grupoPagoId === editingGroupId)
+			: [];
+		const affectedIds = [...new Set([
+			...previousMembers.map((item) => item.id),
+			...uniqueMemberIds,
+		])];
+		const dueDay = Number(groupDueDate.slice(-2));
+		setLoading(true);
+		try {
+			const updatedMembers = await runTransaction(db, async (transaction) => {
+				const snapshots = await Promise.all(affectedIds.map((id) =>
+					transaction.get(doc(db, "obligaciones", id))
+				));
+				const dataById = new Map(affectedIds.map((id, index) => [
+					id,
+					snapshots[index]?.exists() ? snapshots[index].data() : null,
+				]));
+				uniqueMemberIds.forEach((id) => {
+					const obligation = dataById.get(id);
+					if (
+						!obligation ||
+						obligation.usuarioId !== user.uid ||
+						!obligation.activa ||
+						obligation.anulada ||
+						obligation.tipo === "pago_tarjeta" ||
+						obligation.deudaId ||
+						(obligation.frecuencia || "mensual") !== "mensual" ||
+						(obligation.grupoPagoId && obligation.grupoPagoId !== targetGroupId)
+					) {
+						throw new Error("OBLIGATION_GROUP_MEMBER_UNAVAILABLE");
+					}
+				});
+
+				previousMembers.forEach((member) => {
+					if (!uniqueMemberIds.includes(member.id)) {
+						transaction.update(doc(db, "obligaciones", member.id), {
+							grupoPagoId: deleteField(),
+							grupoPagoNombre: deleteField(),
+							ultimaActualizacion: serverTimestamp(),
+						});
+					}
+				});
+				uniqueMemberIds.forEach((id) => {
+					transaction.update(doc(db, "obligaciones", id), {
+						grupoPagoId: targetGroupId,
+						grupoPagoNombre: normalizedName,
+						fechaProximoPago: groupDueDate,
+						diaVencimiento: dueDay,
+						diaSegundoPago: deleteField(),
+						proximoPagoNumero: 1,
+						ultimaActualizacion: serverTimestamp(),
+					});
+				});
+				return uniqueMemberIds.map((id) => ({
+					...dataById.get(id),
+					id,
+					grupoPagoId: targetGroupId,
+					grupoPagoNombre: normalizedName,
+					fechaProximoPago: groupDueDate,
+					diaVencimiento: dueDay,
+					diaSegundoPago: undefined,
+					proximoPagoNumero: 1,
+				}));
+			});
+
+			setObligations((current) => current.map((item) => {
+				const updatedMember = updatedMembers.find((member) => member.id === item.id);
+				if (updatedMember) return updatedMember;
+				if (previousMembers.some((member) => member.id === item.id)) {
+					return { ...item, grupoPagoId: undefined, grupoPagoNombre: undefined };
+				}
+				return item;
+			}).sort((first, second) =>
+				String(first.fechaProximoPago).localeCompare(String(second.fechaProximoPago))
+			));
+			setEditingGroupId(targetGroupId);
+			setGroupMemberIds(uniqueMemberIds);
+			setGroupName(normalizedName);
+			showToast("Factura agrupada y fecha de pago actualizada", "success");
+		} catch (error) {
+			console.error("Error agrupando obligaciones:", error);
+			showToast(error.message === "OBLIGATION_GROUP_MEMBER_UNAVAILABLE"
+				? "Una obligación ya no está disponible para agrupar"
+				: "No se pudo guardar la factura agrupada", "error");
+		} finally {
+			setLoading(false);
+		}
+	};
+
+	const removeObligationGroup = async () => {
+		if (!editingGroupId) return;
+		const user = auth.currentUser;
+		if (!user) {
+			showToast("Necesitas iniciar sesión", "error");
+			return;
+		}
+		const members = obligations.filter((item) => item.grupoPagoId === editingGroupId);
+		setLoading(true);
+		try {
+			await runTransaction(db, async (transaction) => {
+				const snapshots = await Promise.all(members.map((item) =>
+					transaction.get(doc(db, "obligaciones", item.id))
+				));
+				snapshots.forEach((snapshot, index) => {
+					if (!snapshot.exists() || snapshot.data().usuarioId !== user.uid) {
+						throw new Error("OBLIGATION_GROUP_UNAVAILABLE");
+					}
+					if (snapshot.data().grupoPagoId === editingGroupId) {
+						transaction.update(doc(db, "obligaciones", members[index].id), {
+							grupoPagoId: deleteField(),
+							grupoPagoNombre: deleteField(),
+							ultimaActualizacion: serverTimestamp(),
+						});
+					}
+				});
+			});
+			setObligations((current) => current.map((item) => item.grupoPagoId === editingGroupId
+				? { ...item, grupoPagoId: undefined, grupoPagoNombre: undefined }
+				: item));
+			selectObligationGroup("");
+			showToast("Factura desagrupada; las obligaciones conservan su fecha actual", "success");
+		} catch (error) {
+			console.error("Error desagrupando obligaciones:", error);
+			showToast("No se pudo desagrupar la factura", "error");
+		} finally {
+			setLoading(false);
+		}
+	};
+
+	const renderObligationRows = (items) => collapseObligationGroups(items).map((obligation) => (
 		(() => {
 			const debtTotal = obligation.deudaId ? getDebtTotalAmount(obligation) : 0;
 			const debtRemaining = obligation.deudaId
@@ -1035,6 +1354,11 @@ const Obligaciones = ({ isOpen, onClose }) => {
 			const paidInstallments = obligation.deudaPagada
 				? installmentCount
 				: Math.min(installmentCount, Math.max(0, Number(obligation.proximoPagoNumero || 1) - 1));
+			const displayedAmount = obligation.tipo === "pago_tarjeta" && !obligation.activa
+				? Number(obligation.montoPagadoReal ?? obligation.valor ?? 0)
+				: obligation.deudaId
+					? Number(obligation.valor || 0)
+					: getObligationAmount(obligation);
 			return (
 				<article
 					className={`obligacion-row${obligation.activa ? "" : " obligacion-row--paused"}`}
@@ -1043,18 +1367,26 @@ const Obligaciones = ({ isOpen, onClose }) => {
 					<div className="obligacion-row__details">
 						<strong>{obligation.nombre}</strong>
 						<span>
-							${(obligation.deudaId
-								? Number(obligation.valor || 0)
-								: getObligationAmount(obligation)).toLocaleString("es-CO")}
+							${displayedAmount.toLocaleString("es-CO")}
 							{obligation.deudaId
 								? installmentCount > 0
 									? ` por cuota · Cuota ${obligation.proximoPagoNumero || 1} de ${installmentCount}`
 									: " por pago programado"
 								: obligation.tipo === "pago_tarjeta"
-									? ` pendiente del extracto · Corte ${formatObligationDate(obligation.fechaCorte)}`
+									? ` ${obligation.activa ? "estimado pendiente" : "pagado realmente"} · Corte ${formatObligationDate(obligation.fechaCorte)}`
 									: ""}
 							{" · "}{formatObligationSchedule(obligation)} · {obligation.cuentaNombre}
 						</span>
+						{obligation.tipo === "pago_tarjeta" && !obligation.activa && (
+							<span>Estimado del extracto: ${Number(obligation.valor || 0).toLocaleString("es-CO")}</span>
+						)}
+						{obligation.miembrosGrupo && (
+							<span>
+								Incluye: {obligation.miembrosGrupo.map((member) =>
+									`${member.nombre} $${Number(member.valor || 0).toLocaleString("es-CO")}`
+								).join(" · ")}
+							</span>
+						)}
 						{obligation.deudaId && (
 							<div className="obligacion-debt-progress">
 								{installmentCount > 0 && (
@@ -1123,7 +1455,19 @@ const Obligaciones = ({ isOpen, onClose }) => {
 							{!obligation.deudaPagada && `: ${formatObligationDate(obligation.fechaProximoPago)}`}
 						</span>
 					</div>
-					{obligation.tipo !== "pago_tarjeta" && (
+					{obligation.miembrosGrupo ? (
+						<button
+							type="button"
+							onClick={() => {
+								selectObligationGroup(obligation.grupoPagoId);
+								document.getElementById("obligaciones-bundle-form")
+									?.scrollIntoView({ behavior: "smooth", block: "center" });
+							}}
+							disabled={loading}
+						>
+							Editar factura
+						</button>
+					) : obligation.tipo !== "pago_tarjeta" && (
 						<>
 							<button
 								type="button"
@@ -1145,7 +1489,7 @@ const Obligaciones = ({ isOpen, onClose }) => {
 							</button>
 						</>
 					)}
-					{obligation.tipo === "pago_tarjeta" && (
+					{!obligation.miembrosGrupo && obligation.tipo === "pago_tarjeta" && (
 						<button
 							className="obligacion-row__delete"
 							type="button"
@@ -1350,7 +1694,7 @@ const Obligaciones = ({ isOpen, onClose }) => {
 						aria-selected={activeView === "obligations"}
 						onClick={() => setActiveView("obligations")}
 					>
-						Obligaciones de pago <span>{obligations.length}</span>
+						Obligaciones de pago <span>{collapseObligationGroups(uniqueObligations).length}</span>
 					</button>
 					<button
 						className={activeView === "incomes" ? "obligaciones-tab obligaciones-tab--active" : "obligaciones-tab"}
@@ -1386,8 +1730,128 @@ const Obligaciones = ({ isOpen, onClose }) => {
 						<section className="obligaciones-list" aria-labelledby="obligaciones-list-title">
 							<div className="obligaciones-list__heading obligaciones-list__heading--main">
 								<h2 id="obligaciones-list-title">Tus obligaciones</h2>
-								<span>{uniqueObligations.length} en total</span>
+								<span>{collapseObligationGroups(uniqueObligations).length} en total</span>
 							</div>
+							<form
+								id="obligaciones-bundle-form"
+								className="obligaciones-bundle"
+								onSubmit={saveObligationGroup}
+							>
+								<div className="obligaciones-bundle__heading">
+									<div>
+										<h3>{editingGroupId ? "Editar factura agrupada" : "Crear factura agrupada"}</h3>
+										<p>
+											Une servicios mensuales, como internet y móvil, para pagarlos juntos en una fecha común.
+											Se registrará un solo pago con el detalle de cada obligación.
+										</p>
+									</div>
+									{obligationGroups.length > 0 && (
+										<label>
+											<span>Factura existente (opcional)</span>
+											<select
+												value={editingGroupId}
+												disabled={loading}
+												onChange={(event) => selectObligationGroup(event.target.value)}
+											>
+												<option value="">Crear una factura nueva</option>
+												{obligationGroups.map((group) => (
+													<option key={group.id} value={group.id}>{group.name}</option>
+												))}
+											</select>
+										</label>
+									)}
+								</div>
+								<div className="obligaciones-bundle__fields">
+									<label>
+										<span>Nombre de la factura</span>
+										<input
+											required
+											value={groupName}
+											disabled={loading}
+											onChange={(event) => setGroupName(event.target.value)}
+											placeholder="Ej. Internet y móvil"
+										/>
+									</label>
+									<label>
+										<span>¿Qué día vence la factura?</span>
+										<input
+											required
+											type="date"
+											value={groupDueDate}
+											disabled={loading}
+											onChange={(event) => setGroupDueDate(event.target.value)}
+										/>
+									</label>
+								</div>
+								<div className="obligaciones-bundle__selection-heading">
+									<div>
+										<strong>Selecciona las obligaciones que pertenecen a la factura</strong>
+										<small>Solo puedes unir pagos mensuales activos que no estén vinculados a una deuda.</small>
+									</div>
+									<span aria-live="polite">
+										{groupMemberIds.length} seleccionadas · Total ${selectedGroupTotal.toLocaleString("es-CO")}
+									</span>
+								</div>
+								<div className="obligaciones-bundle__members" role="group" aria-label="Obligaciones para incluir en la factura">
+									{groupableObligations.map((obligation) => {
+										const belongsToOtherGroup = obligation.grupoPagoId &&
+											obligation.grupoPagoId !== editingGroupId;
+										const isSelected = groupMemberIds.includes(obligation.id);
+										return (
+											<label
+												className={`obligaciones-bundle__member${isSelected ? " obligaciones-bundle__member--selected" : ""}${belongsToOtherGroup ? " obligaciones-bundle__member--disabled" : ""}`}
+												key={obligation.id}
+											>
+												<input
+													type="checkbox"
+													checked={isSelected}
+													disabled={loading || Boolean(belongsToOtherGroup)}
+													onChange={() => toggleGroupMember(obligation.id)}
+													aria-label={`Seleccionar ${obligation.nombre}`}
+												/>
+												<span className="obligaciones-bundle__check" aria-hidden="true" />
+												<span className="obligaciones-bundle__member-copy">
+													<strong>{obligation.nombre}</strong>
+													<small>Mensual · {obligation.cuentaNombre} · vence {formatObligationDate(obligation.fechaProximoPago)}</small>
+													<b>${Number(obligation.valor || 0).toLocaleString("es-CO")}</b>
+												</span>
+												{belongsToOtherGroup && (
+													<span className="obligaciones-bundle__locked">
+														En factura: {obligation.grupoPagoNombre}
+													</span>
+												)}
+											</label>
+										);
+									})}
+									{groupableObligations.length < 2 && (
+										<p className="obligaciones-bundle__empty">
+											Necesitas al menos dos obligaciones mensuales activas, sin deuda asociada, para crear una factura agrupada.
+										</p>
+									)}
+								</div>
+								<p className="obligaciones-bundle__summary">
+									Las obligaciones seleccionadas compartirán la fecha de vencimiento elegida y el total se pagará junto cada mes.
+								</p>
+								<div className="obligaciones-bundle__actions">
+									<button
+										className="obligaciones-submit"
+										type="submit"
+										disabled={loading || groupMemberIds.length < 2}
+									>
+										{editingGroupId ? "Guardar cambios del grupo" : "Crear factura agrupada"}
+									</button>
+									{editingGroupId && (
+										<button
+											className="obligaciones-cancel"
+											type="button"
+											disabled={loading}
+											onClick={removeObligationGroup}
+										>
+											Desagrupar
+										</button>
+									)}
+								</div>
+							</form>
 							<section className="obligaciones-income-plan" aria-labelledby="income-plan-title">
 								<div className="obligaciones-plan-switch" role="tablist" aria-label="Vista de obligaciones">
 									<button
@@ -1472,10 +1936,15 @@ const Obligaciones = ({ isOpen, onClose }) => {
 															</div>
 														</summary>
 														<ul>
-															{plan.obligations.map((obligation) => (
+															{collapseObligationGroups(plan.obligations).map((obligation) => (
 																<li key={obligation.planId}>
 																	<span>
 																		{obligation.nombre}
+																		{obligation.miembrosGrupo && (
+																			<small>
+																				Incluye {obligation.miembrosGrupo.map((member) => member.nombre).join(" · ")}
+																			</small>
+																		)}
 																		<small>Vence {formatObligationDate(obligation.fechaProximoPago)}</small>
 																		{obligation.tipo === "pago_tarjeta" && (
 																			<button
@@ -1504,9 +1973,11 @@ const Obligaciones = ({ isOpen, onClose }) => {
 												{incomePlan.unassigned.length > 0 && (
 													<div className="obligaciones-income-plan__unassigned">
 														<strong>Sin ingreso programado antes del vencimiento</strong>
-														{incomePlan.unassigned.map((obligation) => (
+														{collapseObligationGroups(incomePlan.unassigned).map((obligation) => (
 															<span key={obligation.id}>
-																{obligation.nombre} · vence {formatObligationDate(obligation.fechaProximoPago)}
+																{obligation.nombre}{obligation.miembrosGrupo
+																	? ` · ${obligation.miembrosGrupo.length} conceptos`
+																	: ""} · vence {formatObligationDate(obligation.fechaProximoPago)}
 															</span>
 														))}
 													</div>

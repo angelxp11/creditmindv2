@@ -670,6 +670,17 @@
   border-color: color-mix(in srgb, var(--accent-color) 40%, var(--border-color));
 }
 
+.mov-budget--received,
+.mov-budget--received:hover {
+  border-color: var(--border-color);
+  background: color-mix(in srgb, var(--border-color) 18%, var(--bg-card));
+}
+
+.mov-budget--received strong,
+.mov-budget--received span {
+  color: var(--text-muted);
+}
+
 .mov-budget > div:first-child {
   min-width: 0;
 }
@@ -708,6 +719,14 @@
 .mov-budget__accept:hover {
   background: var(--success);
   color: #fff;
+}
+
+.mov-budget--received .mov-budget__accept,
+.mov-budget--received .mov-budget__accept:hover {
+  border-color: var(--border-color);
+  background: var(--border-color);
+  color: var(--text-muted);
+  cursor: not-allowed;
 }
 
 .mov-obligation-payment {

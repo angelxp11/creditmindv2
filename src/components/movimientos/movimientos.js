@@ -84,6 +84,25 @@ const getObligationMonth = (date) => {
     : "";
 };
 
+const parseDateOnly = (value) => {
+  const [year, month, day] = String(value || "").slice(0, 10).split("-").map(Number);
+  if (!year || !month || !day) return null;
+  return new Date(year, month - 1, day);
+};
+
+const isRecurringIncomeAvailable = (income, today = new Date()) => {
+  if (income.frecuencia !== "quincenal") return true;
+  const nextDueDate = parseDateOnly(income.fechaProximoPago);
+  if (!nextDueDate) return true;
+  const unlockDate = new Date(
+    nextDueDate.getFullYear(),
+    nextDueDate.getMonth(),
+    nextDueDate.getDate() - 4
+  );
+  const todayDate = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  return todayDate >= unlockDate;
+};
+
 const wasObligationPaidThisMonth = (obligation, month) => {
   if (obligation.tipo === "pago_tarjeta" && obligation.activa) return false;
   return (getObligationMonth(obligation.fechaUltimoPago) ||
@@ -105,15 +124,8 @@ const getCurrentDateTimeValue = () => {
   return new Date(now.getTime() - timezoneOffset).toISOString().slice(0, 16);
 };
 
-const formatSignedMoneyInput = (value) => {
-  const sign = String(value).trim().startsWith("-") ? "-" : "";
-  const digits = String(value).replace(/\D/g, "");
-  const formatted = digits.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
-  return sign && formatted ? `-${formatted}` : formatted;
-};
-
-const parseSignedMoney = (value) => {
-  if (value === "-") return Number.NaN;
+const parseMoney = (value) => {
+  if (String(value ?? "").trim() === "") return Number.NaN;
   return Number(String(value).replace(/\./g, ""));
 };
 
@@ -230,7 +242,7 @@ const Movimientos = ({ isOpen, onClose }) => {
         setRecurringIncomeAmounts(Object.fromEntries(
           activeRecurringIncomes.map((income) => [
             income.id,
-            "0",
+            formatMoneyInput(String(Number(income.valor || 0))),
           ])
         ));
 
@@ -310,6 +322,36 @@ const Movimientos = ({ isOpen, onClose }) => {
     const paidThisMonth = wasObligationPaidThisMonth(obligation, currentMonth);
     const nextDueMonth = getObligationMonth(obligation.fechaProximoPago);
     return !paidThisMonth || nextDueMonth <= currentMonth;
+  });
+  const pendingObligationRows = [];
+  const renderedGroupIds = new Set();
+  pendingObligations.forEach((obligation) => {
+    if (!obligation.grupoPagoId) {
+      pendingObligationRows.push({
+        ...obligation,
+        members: [obligation],
+        esGrupoPago: false,
+      });
+      return;
+    }
+    if (renderedGroupIds.has(obligation.grupoPagoId)) return;
+    renderedGroupIds.add(obligation.grupoPagoId);
+    const members = pendingObligations.filter((item) =>
+      item.grupoPagoId === obligation.grupoPagoId
+    );
+    pendingObligationRows.push({
+      id: obligation.grupoPagoId,
+      grupoPagoId: obligation.grupoPagoId,
+      nombre: obligation.grupoPagoNombre || "Factura agrupada",
+      valor: members.reduce((total, item) => total + Number(item.valor || 0), 0),
+      cuentaId: members[0].cuentaId,
+      cuentaNombre: members[0].cuentaNombre,
+      fechaProximoPago: members[0].fechaProximoPago,
+      frecuencia: "mensual",
+      esGrupoPago: true,
+      grupoIncompleto: members.length < 2,
+      members,
+    });
   });
 
   /* ── Función para obtener sugerencias ── */
@@ -417,11 +459,19 @@ const Movimientos = ({ isOpen, onClose }) => {
   const openObligationPaymentModal = (obligation) => {
     const suggestedAccountId = obligation.tipo === "pago_tarjeta"
       ? obligationPaymentAccounts[obligation.id]
-      : obligation.cuentaId;
+      : obligation.esGrupoPago
+        ? obligation.members[0]?.cuentaId
+        : obligation.cuentaId;
     const selectedAccount = spendableAccounts.find((account) => account.id === suggestedAccountId)
       || defaultSpendableAccount;
     setSelectedObligationPaymentAccountId(selectedAccount?.id || "");
     setKeepObligationDate(true);
+    if (obligation.esGrupoPago) {
+      setObligationPaymentAmounts((current) => ({
+        ...current,
+        [obligation.id]: formatMoneyInput(String(obligation.valor)),
+      }));
+    }
     setObligationPaymentModal(obligation);
   };
 
@@ -438,9 +488,19 @@ const Movimientos = ({ isOpen, onClose }) => {
   const confirmObligationPayment = async () => {
     if (!obligationPaymentModal) return;
     const obligation = obligationPaymentModal;
+    const amount = Number((obligationPaymentAmounts[obligation.id] || "").replace(/\./g, ""));
+    if (obligation.esGrupoPago) {
+      await handlePayObligationGroup(
+        obligation,
+        amount,
+        selectedObligationPaymentAccountId,
+        !keepObligationDate
+      );
+      return;
+    }
     await handlePayObligation(
       obligation,
-      Number((obligationPaymentAmounts[obligation.id] || "").replace(/\./g, "")),
+      amount,
       selectedObligationPaymentAccountId,
       !keepObligationDate
     );
@@ -846,6 +906,177 @@ const Movimientos = ({ isOpen, onClose }) => {
     }
   };
 
+  const handlePayObligationGroup = async (
+    group,
+    amount,
+    paymentAccountId,
+    adjustScheduleToPaymentDate = false
+  ) => {
+    const user = auth.currentUser;
+    if (!user) {
+      showToast("Necesitas iniciar sesión", "error");
+      return;
+    }
+    if (!group || group.members.length < 2) {
+      showToast("La factura debe tener al menos dos obligaciones activas", "error");
+      return;
+    }
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
+      showToast("El total de la factura no es válido", "error");
+      return;
+    }
+
+    const accountRef = doc(db, "cuentas", paymentAccountId);
+    const obligationRefs = group.members.map((member) => ({
+      id: member.id,
+      ref: doc(db, "obligaciones", member.id),
+    }));
+    const movementRef = doc(collection(db, "movimientos"));
+    const paymentDate = new Date();
+    setLoading(true);
+    try {
+      const payment = await runTransaction(db, async (transaction) => {
+        const [accountSnapshot, ...obligationSnapshots] = await Promise.all([
+          transaction.get(accountRef),
+          ...obligationRefs.map(({ ref }) => transaction.get(ref)),
+        ]);
+        if (!accountSnapshot.exists()) throw new Error("ACCOUNT_UNAVAILABLE");
+        const account = accountSnapshot.data();
+        if (account.usuarioId !== user.uid || (account.tipoCuenta || "gastos") !== "gastos") {
+          throw new Error("ACCOUNT_UNAVAILABLE");
+        }
+
+        const currentMembers = obligationRefs.map(({ id }, index) => {
+          const snapshot = obligationSnapshots[index];
+          if (!snapshot.exists()) throw new Error("GROUP_OBLIGATION_UNAVAILABLE");
+          const current = snapshot.data();
+          if (
+            current.usuarioId !== user.uid ||
+            !current.activa ||
+            current.anulada ||
+            current.tipo === "pago_tarjeta" ||
+            current.deudaId ||
+            current.grupoPagoId !== group.grupoPagoId ||
+            (current.frecuencia || "mensual") !== "mensual"
+          ) {
+            throw new Error("GROUP_OBLIGATION_UNAVAILABLE");
+          }
+          return { id, ref: doc(db, "obligaciones", id), data: current };
+        });
+        const dueDate = currentMembers[0].data.fechaProximoPago;
+        if (currentMembers.some((item) => item.data.fechaProximoPago !== dueDate)) {
+          throw new Error("GROUP_OBLIGATION_SCHEDULE_INVALID");
+        }
+        const expectedTotal = currentMembers.reduce(
+          (total, item) => total + Number(item.data.valor || 0),
+          0
+        );
+        if (!Number.isSafeInteger(expectedTotal) || amount !== expectedTotal) {
+          throw new Error("GROUP_OBLIGATION_AMOUNT_CHANGED");
+        }
+
+        const balance = Number(account.saldo || 0);
+        if (!Number.isSafeInteger(balance) || balance < amount) {
+          throw new Error("INSUFFICIENT_BALANCE");
+        }
+        const paymentDateString = getLocalDateString(paymentDate);
+        const nextDueDay = adjustScheduleToPaymentDate
+          ? paymentDate.getDate()
+          : Number(currentMembers[0].data.diaVencimiento) ||
+            Number(String(dueDate).slice(-2));
+        const nextDueDate = getNextDueDate(
+          "mensual",
+          adjustScheduleToPaymentDate ? paymentDateString : dueDate,
+          nextDueDay
+        );
+
+        currentMembers.forEach(({ ref, data }) => {
+          transaction.update(ref, {
+            fechaUltimoPeriodoPagado: data.fechaProximoPago,
+            fechaUltimoPago: serverTimestamp(),
+            fechaProximoPago: nextDueDate,
+            ...(adjustScheduleToPaymentDate ? { diaVencimiento: nextDueDay } : {}),
+            proximoPagoNumero: 1,
+            ultimaActualizacion: serverTimestamp(),
+          });
+        });
+        transaction.update(accountRef, {
+          saldo: balance - amount,
+          ultimaActualizacion: serverTimestamp(),
+        });
+        transaction.set(movementRef, {
+          userId: user.uid,
+          usuarioId: user.uid,
+          cuentaId: paymentAccountId,
+          cuentaBanco: account.banco || "",
+          cuentaNombre: account.nombre || "",
+          valor: amount,
+          establecimiento: group.nombre,
+          tags: ["OBLIGACION"],
+          obligacionId: currentMembers[0].id,
+          obligacionAbonos: currentMembers.map((item) => ({
+            obligacionId: item.id,
+            valor: Number(item.data.valor || 0),
+          })),
+          origen: "obligacion",
+          reversionObligacion: {
+            obligaciones: currentMembers.map((item) => ({
+              id: item.id,
+              obligacion: captureReversalState(item.data, obligationReversalFields),
+            })),
+          },
+          fechaHora: paymentDate,
+          fechaCreacion: serverTimestamp(),
+        });
+        return {
+          balance: balance - amount,
+          nextDueDate,
+          paidPeriod: dueDate,
+          paidAt: paymentDate,
+          memberIds: currentMembers.map((item) => item.id),
+        };
+      });
+
+      setAccounts((current) => current.map((account) => account.id === paymentAccountId
+        ? { ...account, saldo: payment.balance }
+        : account));
+      setObligations((current) => current.map((item) => payment.memberIds.includes(item.id)
+        ? {
+          ...item,
+          fechaUltimoPeriodoPagado: payment.paidPeriod,
+          fechaUltimoPago: payment.paidAt,
+          fechaProximoPago: payment.nextDueDate,
+          ...(adjustScheduleToPaymentDate
+            ? { diaVencimiento: paymentDate.getDate() }
+            : {}),
+          proximoPagoNumero: 1,
+        }
+        : item).sort((first, second) =>
+        String(first.fechaProximoPago).localeCompare(String(second.fechaProximoPago))
+      ));
+      setObligationPaymentModal(null);
+      showToast(
+        `Factura pagada. Próximo vencimiento: ${formatObligationDate(payment.nextDueDate)}`,
+        "success"
+      );
+    } catch (error) {
+      console.error("Error pagando factura agrupada:", error);
+      if (error.message === "INSUFFICIENT_BALANCE") {
+        showToast("Saldo insuficiente para pagar esta factura", "error");
+      } else if (error.message === "ACCOUNT_UNAVAILABLE") {
+        showToast("Selecciona una cuenta débito disponible", "error");
+      } else if (error.message === "GROUP_OBLIGATION_AMOUNT_CHANGED") {
+        showToast("El total de la factura cambió; vuelve a abrir el pago", "error");
+      } else if (error.message === "GROUP_OBLIGATION_SCHEDULE_INVALID") {
+        showToast("Las obligaciones ya no comparten la misma fecha de pago", "error");
+      } else {
+        showToast("Una obligación de la factura ya no está disponible", "error");
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handlePayObligation = async (
     obligation,
     amount,
@@ -1202,11 +1433,9 @@ const Movimientos = ({ isOpen, onClose }) => {
         }
         const balance = Number(fundingAccount.saldo || 0);
         if (balance < amount) throw new Error("INSUFFICIENT_BALANCE");
-        const statementRemaining = Number(currentObligation.montoPendiente ?? currentObligation.valor ?? 0);
-        if (amount > statementRemaining) throw new Error("PAYMENT_EXCEEDS_STATEMENT");
         const creditChanges = applyCreditPayment(cardAccount, amount);
-        const remaining = statementRemaining - amount;
-        const paid = remaining <= 0;
+        const remaining = 0;
+        const paid = true;
         const statementInstallments = Array.isArray(currentObligation.cuotasCompra) &&
           currentObligation.cuotasCompra.length > 0
           ? currentObligation.cuotasCompra
@@ -1321,6 +1550,7 @@ const Movimientos = ({ isOpen, onClose }) => {
         });
         transaction.update(obligationRef, {
           montoPendiente: remaining,
+          montoPagadoReal: amount,
           activa: !paid,
           fechaUltimoPago: serverTimestamp(),
           ...(updatedPurchaseInstallments.length > 0
@@ -1353,6 +1583,7 @@ const Movimientos = ({ isOpen, onClose }) => {
           cardDebt: creditChanges.deudaActual,
           remaining,
           paid,
+          paidAmount: amount,
           paidAt: paymentDate,
           cutoffDate: currentObligation.fechaCorte,
           cardId: currentObligation.tarjetaId,
@@ -1372,6 +1603,7 @@ const Movimientos = ({ isOpen, onClose }) => {
         ? {
           ...item,
           montoPendiente: payment.remaining,
+          montoPagadoReal: payment.paidAmount,
           activa: !payment.paid,
           fechaUltimoPago: payment.paidAt,
           ...(payment.updatedPurchaseInstallments.length > 0
@@ -1398,8 +1630,6 @@ const Movimientos = ({ isOpen, onClose }) => {
       console.error("Error pagando extracto de tarjeta:", error);
       if (error.message === "INSUFFICIENT_BALANCE") {
         showToast("Saldo insuficiente en la cuenta para este pago", "error");
-      } else if (error.message === "PAYMENT_EXCEEDS_STATEMENT") {
-        showToast("El pago no puede superar el saldo pendiente de este extracto", "error");
       } else if (error.message === "PAYMENT_EXCEEDS_CREDIT_DEBT") {
         showToast("El saldo actual de la tarjeta no permite aplicar este pago", "error");
       } else if (error.message === "CREDIT_INSTALLMENT_LINK_UNAVAILABLE" ||
@@ -1449,6 +1679,10 @@ const Movimientos = ({ isOpen, onClose }) => {
         const balance = Number(account.saldo || 0);
         if (!Number.isSafeInteger(balance + amount)) {
           throw new Error("INVALID_INCOME_AMOUNT");
+        }
+        if (currentIncome.frecuencia === "quincenal" &&
+          !isRecurringIncomeAvailable(currentIncome, receivedAt)) {
+          throw new Error("INCOME_TOO_EARLY");
         }
 
         const currentPaymentNumber = Number(currentIncome.proximoPagoNumero || 1);
@@ -1501,7 +1735,7 @@ const Movimientos = ({ isOpen, onClose }) => {
         : item).sort((a, b) => String(a.fechaProximoPago).localeCompare(String(b.fechaProximoPago))));
       setRecurringIncomeAmounts((current) => ({
         ...current,
-        [income.id]: "0",
+        [income.id]: formatMoneyInput(String(Number(income.valor || 0))),
       }));
       showToast(`Ingreso registrado. Próximo: ${formatObligationDate(payment.nextDueDate)}`, "success");
     } catch (error) {
@@ -1512,6 +1746,8 @@ const Movimientos = ({ isOpen, onClose }) => {
         showToast("La cuenta receptora ya no está disponible", "error");
       } else if (error.message === "INVALID_INCOME_AMOUNT") {
         showToast("El saldo resultante supera el valor permitido", "error");
+      } else if (error.message === "INCOME_TOO_EARLY") {
+        showToast("Este ingreso se habilitará 4 días antes del próximo pago", "error");
       } else {
         showToast("No se pudo registrar el ingreso", "error");
       }
@@ -2719,18 +2955,25 @@ const Movimientos = ({ isOpen, onClose }) => {
                 <h3 id="obligations-title">Obligaciones · pagar después</h3>
                 <p>Al pagar, se registra el movimiento y se programa el siguiente periodo.</p>
               </div>
-              <span className="mov-budgets__count">{pendingObligations.length}</span>
+              <span className="mov-budgets__count">{pendingObligationRows.length}</span>
             </div>
             {pendingObligations.length > 0 && (
               <div className="mov-budgets__list">
-                {pendingObligations.map((obligation) => (
+                {pendingObligationRows.map((obligation) => (
                   <article className="mov-budget" key={`pending-${obligation.id}`}>
                     <div>
                       <strong>{obligation.nombre}</strong>
+                      {obligation.esGrupoPago && (
+                        <span>
+                          Incluye: {obligation.members
+                            .map((member) => `${member.nombre} $${formatMoney(member.valor)}`)
+                            .join(" · ")}
+                        </span>
+                      )}
                       <span>
-                        ${formatMoney(obligation.tipo === "pago_tarjeta"
-                          ? obligation.montoPendiente ?? obligation.valor
-                          : obligation.valor)}
+                        {obligation.tipo === "pago_tarjeta"
+                          ? `Estimado del extracto: $${formatMoney(obligation.montoPendiente ?? obligation.valor)}`
+                          : `$${formatMoney(obligation.valor)}`}
                         {obligation.deudaId && obligation.cuotas
                           ? ` · Cuota ${obligation.proximoPagoNumero || 1} de ${obligation.cuotas}`
                           : ""}
@@ -2745,19 +2988,28 @@ const Movimientos = ({ isOpen, onClose }) => {
                       {obligation.deudaId && (
                         <span>Saldo de la deuda pendiente: ${formatMoney(obligation.deudaRestante)}</span>
                       )}
+                      {obligation.esGrupoPago && (
+                        <span>
+                          {obligation.grupoIncompleto
+                            ? "Factura incompleta · revisa la agrupación en Pagos recurrentes"
+                            : `${obligation.members.length} obligaciones · un solo pago mensual`}
+                        </span>
+                      )}
                     </div>
                     <div className="mov-obligation-payment">
                       <label>
-                        {obligation.tipo === "pago_tarjeta" ? "Valor a abonar" : "Valor realmente pagado"}
+                        {obligation.esGrupoPago ? "Total de la factura" : "Valor realmente pagado"}
                         <input
                           type="text"
                           inputMode="numeric"
                           required
-                          disabled={Boolean(obligation.deudaId && obligation.cuotas)}
+                          disabled={obligation.esGrupoPago || Boolean(obligation.deudaId && obligation.cuotas)}
                           aria-label={`Valor realmente pagado de ${obligation.nombre}`}
-                          value={obligationPaymentAmounts[obligation.id] ?? ""}
+                          value={obligation.esGrupoPago
+                            ? formatMoneyInput(String(obligation.valor))
+                            : obligationPaymentAmounts[obligation.id] ?? ""}
                           placeholder={obligation.tipo === "pago_tarjeta"
-                            ? `Máximo $${formatMoney(obligation.montoPendiente ?? obligation.valor)}`
+                            ? "Ingresa el pago real"
                             : obligation.deudaId
                               ? `Máximo $${formatMoney(obligation.deudaRestante)}`
                               : ""}
@@ -2770,12 +3022,15 @@ const Movimientos = ({ isOpen, onClose }) => {
                       <button
                         type="button"
                         className="mov-budget__accept"
-                        disabled={loading || Boolean(obligation.deudaId && obligation.cuotas)}
+                        disabled={loading || obligation.grupoIncompleto ||
+                          Boolean(obligation.deudaId && obligation.cuotas)}
                         onClick={() => openObligationPaymentModal(obligation)}
                       >
-                        {obligation.deudaId && obligation.cuotas
+                        {obligation.esGrupoPago
+                          ? obligation.grupoIncompleto ? "Revisar factura" : "Pagar factura"
+                          : obligation.deudaId && obligation.cuotas
                           ? "Se actualiza con el extracto"
-                          : obligation.tipo === "pago_tarjeta" ? "Continuar abono" : "Continuar pago"}
+                          : obligation.tipo === "pago_tarjeta" ? "Registrar pago real" : "Continuar pago"}
                       </button>
                       {obligation.tipo === "pago_tarjeta" && (
                           <button
@@ -2786,7 +3041,7 @@ const Movimientos = ({ isOpen, onClose }) => {
                             ) <= 0}
                             onClick={() => payFullCardStatement(obligation)}
                           >
-                            Pagar extracto completo
+                            Usar estimado y pagar
                           </button>
                       )}
                     </div>
@@ -2803,7 +3058,10 @@ const Movimientos = ({ isOpen, onClose }) => {
                       <div>
                         <strong>{obligation.nombre}</strong>
                         <span>
-                          ${formatMoney(obligation.valor)} · {obligation.cuentaNombre} · Periodo pagado: {formatObligationDate(obligation.fechaUltimoPeriodoPagado)}
+                          {obligation.tipo === "pago_tarjeta"
+                            ? `Estimado: $${formatMoney(obligation.valor)} · Pagado realmente: $${formatMoney(obligation.montoPagadoReal ?? obligation.valor)}`
+                            : `$${formatMoney(obligation.valor)}`}
+                          {" · "}{obligation.cuentaNombre} · Periodo pagado: {formatObligationDate(obligation.fechaUltimoPeriodoPagado)}
                         </span>
                       </div>
                       <span className="mov-obligations__paid-status">Pagada</span>
@@ -2820,58 +3078,72 @@ const Movimientos = ({ isOpen, onClose }) => {
             <div className="mov-budgets__heading">
               <div>
                 <h3 id="recurring-incomes-title">Ingresos mensuales · aceptar</h3>
-                <p>Ajusta el valor hacia arriba o abajo según lo que recibiste este mes.</p>
+                <p>Ingresa el valor que recibiste realmente este mes.</p>
               </div>
               <span className="mov-budgets__count">{recurringIncomes.length}</span>
             </div>
             <div className="mov-budgets__list">
-              {recurringIncomes.map((income) => (
-                <article className="mov-budget" key={income.id}>
+              {recurringIncomes.map((income) => {
+                const incomeAvailable = isRecurringIncomeAvailable(income);
+                return (
+                <article
+                  className={`mov-budget${income.frecuencia === "quincenal" && !incomeAvailable ? " mov-budget--received" : ""}`}
+                  key={income.id}
+                >
                   <div>
                     <strong>{income.nombre}</strong>
                     <span>
                       Base: ${formatMoney(income.valor)} · {income.cuentaNombre} · Próximo: {formatObligationDate(income.fechaProximoPago)}
                     </span>
+                    {income.frecuencia === "quincenal" && (
+                      <span>
+                        {incomeAvailable
+                          ? "Listo para recibir"
+                          : "Recibido · Se habilita 4 días antes del próximo pago"}
+                      </span>
+                    )}
                     <span>
-                      Total a recibir: {
-                        Number.isSafeInteger(Number(income.valor) + parseSignedMoney(recurringIncomeAmounts[income.id] ?? "0")) &&
-                        Number(income.valor) + parseSignedMoney(recurringIncomeAmounts[income.id] ?? "0") > 0
-                          ? `$${formatMoney(Number(income.valor) + parseSignedMoney(recurringIncomeAmounts[income.id] ?? "0"))}`
+                      Valor recibido: {
+                        Number.isSafeInteger(parseMoney(recurringIncomeAmounts[income.id] ?? "")) &&
+                        parseMoney(recurringIncomeAmounts[income.id] ?? "") > 0
+                          ? `$${formatMoney(parseMoney(recurringIncomeAmounts[income.id] ?? ""))}`
                           : "—"
                       }
                     </span>
                   </div>
                   <div className="mov-obligation-payment">
                     <label>
-                      Ajuste (+ / −)
+                      Valor recibido
                       <input
                         type="text"
-                        inputMode="text"
+                        inputMode="numeric"
                         required
-                        aria-label={`Ajuste al ingreso esperado de ${income.nombre}`}
+                        aria-label={`Valor recibido del ingreso ${income.nombre}`}
                         value={recurringIncomeAmounts[income.id] ?? ""}
+                        disabled={!incomeAvailable}
                         onChange={(event) => setRecurringIncomeAmounts((current) => ({
                           ...current,
-                          [income.id]: formatSignedMoneyInput(event.target.value),
+                          [income.id]: formatMoneyInput(event.target.value),
                         }))}
                       />
                     </label>
                     <button
                       type="button"
                       className="mov-budget__accept"
-                      disabled={loading || !Number.isSafeInteger(
-                        Number(income.valor) + parseSignedMoney(recurringIncomeAmounts[income.id] ?? "0")
-                      ) || Number(income.valor) + parseSignedMoney(recurringIncomeAmounts[income.id] ?? "0") <= 0}
+                      disabled={loading || !incomeAvailable ||
+                        !Number.isSafeInteger(parseMoney(recurringIncomeAmounts[income.id] ?? "")) ||
+                        parseMoney(recurringIncomeAmounts[income.id] ?? "") <= 0}
                       onClick={() => handleAcceptRecurringIncome(
                         income,
-                        Number(income.valor) + parseSignedMoney(recurringIncomeAmounts[income.id] ?? "0")
+                        parseMoney(recurringIncomeAmounts[income.id] ?? "")
                       )}
                     >
-                      Aceptar ingreso
+                      {incomeAvailable ? "Aceptar ingreso" : "Ya recibido"}
                     </button>
                   </div>
                 </article>
-              ))}
+                );
+              })}
             </div>
           </section>
         )}
@@ -2923,11 +3195,18 @@ const Movimientos = ({ isOpen, onClose }) => {
               </strong>
               . Puedes cambiarlo para este pago.
             </p>
+            {obligationPaymentModal.tipo === "pago_tarjeta" && (
+              <p className="mov-obligation-modal__hint">
+                Se aplicará este importe al saldo de la tarjeta y el extracto quedará marcado como pagado, aunque difiera del estimado.
+              </p>
+            )}
             <div className="mov-obligation-modal__methods" role="radiogroup" aria-label="Método de pago">
               {obligationPaymentMethods.map((account) => {
                 const isSelected = selectedObligationPaymentAccountId === account.id;
                 const isCreditAccount = account.tipoCuenta === "credito";
-                const isUnavailableForStatement = obligationPaymentModal.tipo === "pago_tarjeta" && isCreditAccount;
+                const isUnavailableForStatement =
+                  (obligationPaymentModal.tipo === "pago_tarjeta" ||
+                    obligationPaymentModal.esGrupoPago) && isCreditAccount;
                 return (
                   <button
                     key={account.id}
@@ -2959,7 +3238,11 @@ const Movimientos = ({ isOpen, onClose }) => {
                         )}
                       </span>
                       {isUnavailableForStatement && (
-                        <span>Los extractos de tarjeta se pagan desde una cuenta débito.</span>
+                        <span>
+                          {obligationPaymentModal.esGrupoPago
+                            ? "Las facturas agrupadas se pagan desde una cuenta débito."
+                            : "Los extractos de tarjeta se pagan desde una cuenta débito."}
+                        </span>
                       )}
                     </span>
                     <span className="mov-account-option__check" aria-hidden="true">
@@ -3005,7 +3288,9 @@ const Movimientos = ({ isOpen, onClose }) => {
                 )) || Number((obligationPaymentAmounts[obligationPaymentModal.id] || "").replace(/\./g, "")) <= 0}
                 onClick={confirmObligationPayment}
               >
-                {obligationPaymentModal.tipo === "pago_tarjeta" ? "Confirmar abono" : "Confirmar pago"}
+                {obligationPaymentModal.esGrupoPago
+                  ? "Confirmar pago de factura"
+                  : obligationPaymentModal.tipo === "pago_tarjeta" ? "Confirmar pago del extracto" : "Confirmar pago"}
               </button>
             </div>
           </section>
