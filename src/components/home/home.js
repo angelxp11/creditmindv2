@@ -638,6 +638,13 @@ const Home = () => {
       !isCardDebtInstallment(obligation);
   });
   const quickPayAccounts = getQuickPayAccounts(quickPayObligation);
+  const quickPayAmountValue = Number(quickPayAmount.replace(/\./g, ""));
+  const hasValidQuickPayAmount = Number.isSafeInteger(quickPayAmountValue) && quickPayAmountValue > 0;
+  const selectedQuickPayAccount = quickPayAccounts.find((account) => account.id === quickPayAccountId);
+  const isQuickPayAccountInsufficient = (account) => {
+    const balance = Number(account.saldo || 0);
+    return hasValidQuickPayAmount && (!Number.isSafeInteger(balance) || balance < quickPayAmountValue);
+  };
   const openQuickPay = (obligation) => {
     if (isCardDebtInstallment(obligation)) {
       showToast("Esta cuota se paga al registrar el pago del extracto de la tarjeta", "info");
@@ -687,6 +694,11 @@ const Home = () => {
     }
     if (!Number.isSafeInteger(amount) || amount <= 0) {
       showToast("Ingresa un importe válido para el pago", "error");
+      return;
+    }
+    const availableBalance = Number(account.saldo || 0);
+    if (!Number.isSafeInteger(availableBalance) || amount > availableBalance) {
+      showToast("Saldo insuficiente en la cuenta seleccionada", "error");
       return;
     }
     if (obligation.miembrosFactura && amount !== Number(obligation.valor)) {
@@ -2587,6 +2599,7 @@ const Home = () => {
               <strong>Selecciona la cuenta de pago</strong>
               {quickPayAccounts.map((account) => {
                 const isSelected = quickPayAccountId === account.id;
+                const isInsufficient = isQuickPayAccountInsufficient(account);
                 const accountType = account.tipoCuenta || "gastos";
                 const accountTypeLabel = accountType === "credito"
                   ? "Tarjeta de crédito"
@@ -2597,14 +2610,18 @@ const Home = () => {
                     type="button"
                     role="radio"
                     aria-checked={isSelected}
-                    className={`home-quick-pay-method${isSelected ? " home-quick-pay-method--selected" : ""}`}
-                    disabled={savingQuickPay}
+                    className={`home-quick-pay-method${isSelected ? " home-quick-pay-method--selected" : ""}${isInsufficient ? " home-quick-pay-method--insufficient" : ""}`}
+                    disabled={savingQuickPay || isInsufficient}
+                    title={isInsufficient ? "Saldo insuficiente para cubrir este pago" : undefined}
                     onClick={() => setQuickPayAccountId(account.id)}
                   >
                     <img src={getAccountCardImage(account)} alt="" />
                     <span>
                       <strong>{account.nombre}</strong>
-                      <small>{accountTypeLabel}{account.banco ? ` · ${account.banco}` : ""}</small>
+                      <small>
+                        {accountTypeLabel}{account.banco ? ` · ${account.banco}` : ""}
+                        {isInsufficient ? " · Saldo insuficiente" : ""}
+                      </small>
                     </span>
                     <b>${formatMoney(account.saldo)}</b>
                   </button>
@@ -2629,7 +2646,8 @@ const Home = () => {
                 className="home-quick-pay-modal__confirm"
                 disabled={savingQuickPay || !quickPayAccountId ||
                   !Number.isSafeInteger(Number(quickPayAmount.replace(/\./g, ""))) ||
-                  Number(quickPayAmount.replace(/\./g, "")) <= 0}
+                  Number(quickPayAmount.replace(/\./g, "")) <= 0 ||
+                  isQuickPayAccountInsufficient(selectedQuickPayAccount || { saldo: 0 })}
               >
                 {savingQuickPay ? "Procesando..." : "Confirmar pago"}
               </button>
