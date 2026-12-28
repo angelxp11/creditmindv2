@@ -6,7 +6,7 @@ import { initializeApp } from "firebase/app";
 import { getAnalytics } from "firebase/analytics";
 
 // 🔥 AUTH
-import { getAuth } from "firebase/auth";
+import { getAuth, setPersistence, browserLocalPersistence } from "firebase/auth";
 
 // 🔥 FIRESTORE
 import { getFirestore } from "firebase/firestore";
@@ -28,6 +28,9 @@ const app = initializeApp(firebaseConfig);
 
 // Servicios
 const auth = getAuth(app);
+setPersistence(auth, browserLocalPersistence).catch((error) => {
+  console.error("No se pudo habilitar la persistencia de sesión:", error);
+});
 const db = getFirestore(app);
 
 // Analytics (solo funciona en navegador)

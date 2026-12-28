@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -19,6 +19,7 @@ import {
 } from "firebase/firestore";
 
 import "./login.css";
+import { consumePendingSwitchEmail } from "../accountSwitcher/accountStorage";
 
 const provider = new GoogleAuthProvider();
 
@@ -27,6 +28,14 @@ const Login = () => {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    const pendingEmail = consumePendingSwitchEmail();
+    if (pendingEmail) {
+      setEmail(pendingEmail);
+      showToast(`Cuenta seleccionada: ${pendingEmail}`, "info");
+    }
+  }, []);
 
   const handleEmailLogin = async (e) => {
     e.preventDefault();

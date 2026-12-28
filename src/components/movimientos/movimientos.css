@@ -36,6 +36,63 @@
   animation: movFadeIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.mov-page.mov-page--quick {
+  position: fixed;
+  inset: 0;
+  z-index: 1450;
+  width: 100%;
+  max-width: none;
+  min-height: 100vh;
+  align-items: center;
+  overflow-y: auto;
+  padding: 24px;
+  background: rgba(2, 6, 23, 0.72);
+  backdrop-filter: blur(8px);
+}
+
+.mov-page--quick .mov-panel {
+  width: min(760px, 100%);
+  max-height: min(90vh, 760px);
+  overflow-y: auto;
+  padding: 25px;
+  border-radius: 22px;
+  box-shadow: 0 28px 90px rgba(0, 0, 0, 0.45);
+}
+
+.mov-page--quick .mov-header {
+  margin-bottom: 18px;
+}
+
+.mov-page--quick .mov-header-text h2 {
+  font-size: 1.3rem;
+}
+
+.mov-page--quick .mov-header-text p {
+  font-size: 0.84rem;
+}
+
+.mov-page--quick .mov-close {
+  width: 38px;
+  min-height: 38px;
+  padding: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.mov-page--quick .mov-close:hover {
+  transform: none;
+  border-color: var(--border-color);
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.mov-page--quick .mov-close:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
 @keyframes movFadeIn {
   from { opacity: 0; transform: translateY(14px) scale(0.97); }
   to   { opacity: 1; transform: translateY(0)   scale(1);    }

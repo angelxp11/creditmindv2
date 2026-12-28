@@ -124,6 +124,33 @@
   flex: 1;
 }
 
+.obligaciones-account-empty {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--bg-primary);
+}
+
+.obligaciones-account-empty .obligaciones-hint {
+  margin: 0;
+}
+
+.obligaciones-income-tabs {
+  margin-bottom: 16px;
+}
+
+.obligaciones-quick-income-intro {
+  margin: 0 0 14px;
+  color: var(--text-muted);
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
 .obligaciones-form label,
 .obligaciones-edit-modal label {
   display: grid;
@@ -133,6 +160,15 @@
   font-weight: 700;
   letter-spacing: 0.07em;
   text-transform: uppercase;
+}
+
+.obligaciones-form label small {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-weight: 400;
+  letter-spacing: 0;
+  line-height: 1.4;
+  text-transform: none;
 }
 
 .obligaciones-form input,

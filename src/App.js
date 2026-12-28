@@ -20,6 +20,11 @@ import Loading from "./resources/loading/loading";
 import ToastContainer from "./resources/toastcontainer/ToastContainer";
 import Navbar from "./resources/navbar/navbar";
 import ConfirmModal from "./resources/modalquestion/modalquestion";
+import AccountSwitcher from "./components/accountSwitcher/AccountSwitcher";
+import {
+  getSavedAccounts,
+  saveAccount,
+} from "./components/accountSwitcher/accountStorage";
 
 function App() {
   const [user, setUser] = useState(null);
@@ -29,12 +34,15 @@ function App() {
   const [showCuentas, setShowCuentas] = useState(false);
   const [showDeudas, setShowDeudas] = useState(false);
   const [showMovimientos, setShowMovimientos] = useState(false);
+  const [quickPaymentMode, setQuickPaymentMode] = useState(false);
   const [showPresupuesto, setShowPresupuesto] = useState(false);
   const [showVerMovimientos, setShowVerMovimientos] = useState(false);
   const [showIngresos, setShowIngresos] = useState(false);
   const [showTransferencia, setShowTransferencia] = useState(false);
   const [showObligaciones, setShowObligaciones] = useState(false);
   const [showLugares, setShowLugares] = useState(false);
+  const [showAccountSwitcher, setShowAccountSwitcher] = useState(false);
+  const [savedAccounts, setSavedAccounts] = useState(getSavedAccounts);
 
   const [modalData, setModalData] = useState({
     title: "",
@@ -45,9 +53,19 @@ function App() {
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
       setCheckingAuth(false);
+      if (currentUser) {
+        saveAccount(currentUser);
+        setSavedAccounts(getSavedAccounts());
+      }
     });
 
     return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    const refreshAccounts = () => setSavedAccounts(getSavedAccounts());
+    window.addEventListener("saved-accounts-changed", refreshAccounts);
+    return () => window.removeEventListener("saved-accounts-changed", refreshAccounts);
   }, []);
 
   const handleLogout = async () => {
@@ -75,6 +93,7 @@ function App() {
       {user ? (
         <>
           <Navbar
+            onSwitchAccount={() => setShowAccountSwitcher(true)}
             onLogout={(data) => {
               setModalData(data);
               setShowLogoutModal(true);
@@ -102,6 +121,7 @@ function App() {
               setShowLugares(false);
             }}
             onOpenMovimientos={() => {
+              setQuickPaymentMode(false);
               setShowMovimientos(true);
               setShowObligaciones(false);
               setShowPresupuesto(false);
@@ -203,7 +223,11 @@ function App() {
 
           <Movimientos
             isOpen={showMovimientos}
-            onClose={() => setShowMovimientos(false)}
+            quickMode={quickPaymentMode}
+            onClose={() => {
+              setShowMovimientos(false);
+              setQuickPaymentMode(false);
+            }}
           />
 
           <Presupuesto
@@ -224,6 +248,10 @@ function App() {
           <Obligaciones
             isOpen={showObligaciones}
             onClose={() => setShowObligaciones(false)}
+            onOpenCuentas={() => {
+              setShowObligaciones(false);
+              setShowCuentas(true);
+            }}
           />
 
           <VerMovimientos
@@ -240,9 +268,23 @@ function App() {
             !showIngresos &&
             !showTransferencia &&
             !showObligaciones &&
-            !showLugares && <Home />}
+            !showLugares && (
+              <Home
+                onQuickPayment={() => {
+                  setQuickPaymentMode(true);
+                  setShowMovimientos(true);
+                }}
+              />
+            )}
 
           <PQR />
+
+          <AccountSwitcher
+            isOpen={showAccountSwitcher}
+            onClose={() => setShowAccountSwitcher(false)}
+            accounts={savedAccounts}
+            currentUser={user}
+          />
 
           <ConfirmModal
             isOpen={showLogoutModal}

@@ -1,0 +1,146 @@
+.account-switcher-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(15, 23, 42, 0.75);
+  backdrop-filter: blur(6px);
+}
+
+.account-switcher {
+  width: min(440px, 100%);
+  max-height: min(620px, 90vh);
+  overflow: hidden;
+  border: 1px solid var(--border-color);
+  border-radius: 18px;
+  background: var(--bg-card);
+  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.35);
+}
+
+.account-switcher__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 20px 20px 16px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.account-switcher__header h2 {
+  margin: 3px 0 0;
+  color: var(--text-title);
+  font-size: 1.25rem;
+}
+
+.account-switcher__eyebrow {
+  color: var(--accent-color);
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.account-switcher__close,
+.account-switcher__remove {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.account-switcher__close {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+}
+
+.account-switcher__close:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.account-switcher__list {
+  max-height: 470px;
+  overflow-y: auto;
+  padding: 10px;
+}
+
+.account-switcher__item {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 28px auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.account-switcher__item:hover,
+.account-switcher__item.active {
+  background: var(--bg-hover);
+}
+
+.account-switcher__avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.account-switcher__avatar--initial {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-color);
+  color: #fff;
+  font-weight: 800;
+}
+
+.account-switcher__identity {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.account-switcher__identity strong,
+.account-switcher__identity span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-switcher__identity strong {
+  color: var(--text-primary);
+  font-size: 0.92rem;
+}
+
+.account-switcher__identity span {
+  color: var(--text-muted);
+  font-size: 0.82rem;
+}
+
+.account-switcher__provider {
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.account-switcher__current {
+  color: var(--accent-color);
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.account-switcher__remove {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+
+.account-switcher__remove:hover {
+  background: rgba(239, 68, 68, 0.12);
+  color: #f87171;
+}

@@ -121,6 +121,79 @@
   opacity: 1;
 }
 
+.nav-dropdown {
+  position: relative;
+}
+
+.nav-dropdown__trigger {
+  gap: 5px;
+}
+
+.nav-dropdown__chevron {
+  margin-left: 1px;
+  font-size: 0.75rem;
+  opacity: 0.65;
+  transition: transform 0.2s ease;
+}
+
+.nav-dropdown.open .nav-dropdown__chevron {
+  transform: rotate(180deg);
+}
+
+.nav-dropdown__menu {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 50%;
+  width: 210px;
+  padding: 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  background: var(--bg-card);
+  box-shadow: 0 16px 35px rgba(2, 6, 23, 0.28);
+  opacity: 0;
+  visibility: hidden;
+  transform: translate(-50%, -6px);
+  transition: opacity 0.18s ease, transform 0.18s ease, visibility 0.18s;
+  z-index: 1010;
+}
+
+.nav-dropdown.open .nav-dropdown__menu {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+}
+
+.nav-dropdown__item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 11px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  text-align: left;
+  font-size: 0.86rem;
+}
+
+.nav-dropdown__item svg {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  fill: none;
+}
+
+.nav-dropdown__item:hover {
+  background: var(--bg-hover);
+  color: var(--accent-color);
+}
+
+.nav-dropdown__item--danger {
+  color: #f87171;
+}
+
 /* Separador visual antes del logout */
 .nav-btn--sep {
   margin-left: 8px;
@@ -344,6 +417,54 @@
 .nav-mobile-btn--admin:hover {
   background: rgba(251, 191, 36, 0.08);
   color: #fcd34d;
+}
+
+.mobile-menu__section {
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.mobile-menu__section summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 14px;
+  color: var(--text-primary);
+  cursor: pointer;
+  list-style: none;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.mobile-menu__section summary::-webkit-details-marker {
+  display: none;
+}
+
+.mobile-menu__section summary svg {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+  fill: none;
+  opacity: 0.6;
+}
+
+.mobile-menu__section summary span {
+  margin-left: auto;
+  opacity: 0.35;
+  transition: transform 0.2s ease;
+}
+
+.mobile-menu__section[open] summary {
+  color: var(--accent-color);
+}
+
+.mobile-menu__section[open] summary span {
+  transform: rotate(90deg);
+}
+
+.mobile-menu__section .nav-mobile-btn {
+  padding-left: 44px;
+  font-size: 0.88rem;
 }
 
 /* ===== RESPONSIVE ===== */

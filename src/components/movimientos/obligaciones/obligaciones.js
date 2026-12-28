@@ -105,13 +105,22 @@ const initialIncomeForm = () => ({
 	nombre: "",
 	valor: "",
 	cuentaId: "",
+	cuentaAhorroId: "",
+	porcentajeAhorro: "50",
 	frecuencia: "mensual",
 	fechaProximoPago: getLocalDateString(),
 	fechaPrimerPago: "",
 	fechaSegundoPago: "",
 });
 
-const Obligaciones = ({ isOpen, onClose }) => {
+const initialQuickIncomeForm = () => ({
+	nombre: "",
+	cuentaId: "",
+	cuentaDestinoId: "",
+	porcentajeCuenta: "50",
+});
+
+const Obligaciones = ({ isOpen, onClose, onOpenCuentas }) => {
 	const [form, setForm] = useState(initialForm);
 	const [editingId, setEditingId] = useState("");
 	const [accounts, setAccounts] = useState([]);
@@ -120,6 +129,10 @@ const Obligaciones = ({ isOpen, onClose }) => {
 	const [incomeForm, setIncomeForm] = useState(initialIncomeForm);
 	const [editingIncomeId, setEditingIncomeId] = useState("");
 	const [recurringIncomes, setRecurringIncomes] = useState([]);
+	const [quickIncomes, setQuickIncomes] = useState([]);
+	const [quickIncomeForm, setQuickIncomeForm] = useState(initialQuickIncomeForm);
+	const [editingQuickIncomeId, setEditingQuickIncomeId] = useState("");
+	const [incomeSection, setIncomeSection] = useState("recurring");
 	const [activeView, setActiveView] = useState("obligations");
 	const [obligationPlanMode, setObligationPlanMode] = useState("incomePlan");
 	const [compensateIncomeSurplus, setCompensateIncomeSurplus] = useState(false);
@@ -141,10 +154,11 @@ const Obligaciones = ({ isOpen, onClose }) => {
 
 			setLoading(true);
 			try {
-				const [accountsSnapshot, obligationsSnapshot, incomesSnapshot, debtsSnapshot] = await Promise.all([
+				const [accountsSnapshot, obligationsSnapshot, incomesSnapshot, quickIncomesSnapshot, debtsSnapshot] = await Promise.all([
 					getDocs(query(collection(db, "cuentas"), where("usuarioId", "==", user.uid))),
 					getDocs(query(collection(db, "obligaciones"), where("usuarioId", "==", user.uid))),
 					getDocs(query(collection(db, "ingresosRecurrentes"), where("usuarioId", "==", user.uid))),
+					getDocs(query(collection(db, "ingresosRapidos"), where("usuarioId", "==", user.uid))),
 					getDocs(query(collection(db, "deudas"), where("usuarioId", "==", user.uid))),
 				]);
 				setAccounts(accountsSnapshot.docs
@@ -155,6 +169,9 @@ const Obligaciones = ({ isOpen, onClose }) => {
 				setRecurringIncomes(incomesSnapshot.docs
 					.map((incomeDoc) => ({ id: incomeDoc.id, ...incomeDoc.data() }))
 					.sort((a, b) => String(a.fechaProximoPago).localeCompare(String(b.fechaProximoPago))));
+				setQuickIncomes(quickIncomesSnapshot.docs
+					.map((incomeDoc) => ({ id: incomeDoc.id, ...incomeDoc.data() }))
+					.sort((a, b) => String(a.nombre).localeCompare(String(b.nombre), "es")));
 				setDebts(debtsSnapshot.docs
 					.map((debtDoc) => ({ id: debtDoc.id, ...debtDoc.data() })));
 			} catch (error) {
@@ -169,6 +186,9 @@ const Obligaciones = ({ isOpen, onClose }) => {
 		setEditingId("");
 		setIncomeForm(initialIncomeForm());
 		setEditingIncomeId("");
+		setQuickIncomeForm(initialQuickIncomeForm());
+		setEditingQuickIncomeId("");
+		setIncomeSection("recurring");
 		setActiveView("obligations");
 		setStatementGeneratorOpen(false);
 		setStatementAccountId("");
@@ -704,7 +724,7 @@ const Obligaciones = ({ isOpen, onClose }) => {
 					};
 					Object.assign(data, debtFields);
 					Object.assign(localData, debtFields);
-				} else {
+				} else if (editingId) {
 					["deudaId", "deudaTotal", "deudaRestante", "deudaPagada", "cuotas", "valoresCuota"]
 						.forEach((field) => {
 							data[field] = deleteField();
@@ -850,6 +870,19 @@ const Obligaciones = ({ isOpen, onClose }) => {
 			showToast("Selecciona una cuenta válida para recibir el ingreso", "error");
 			return;
 		}
+		const savingsAccount = accounts.find((item) => item.id === incomeForm.cuentaAhorroId);
+		const savingsPercent = Number(incomeForm.porcentajeAhorro);
+		if (incomeForm.cuentaAhorroId && (
+			!savingsAccount ||
+			savingsAccount.tipoCuenta !== "ahorros" ||
+			savingsAccount.id === account.id ||
+			!Number.isInteger(savingsPercent) ||
+			savingsPercent < 1 ||
+			savingsPercent > 99
+		)) {
+			showToast("Configura una cuenta de ahorros distinta y un porcentaje entre 1% y 99%", "error");
+			return;
+		}
 		if (!name || !Number.isSafeInteger(amount) || amount <= 0 || !nextDueDate) {
 			showToast("Completa los datos del ingreso recurrente", "error");
 			return;
@@ -871,6 +904,8 @@ const Obligaciones = ({ isOpen, onClose }) => {
 				cuentaId: account.id,
 				cuentaBanco: account.banco || "",
 				cuentaNombre: account.nombre || "",
+				cuentaAhorroId: incomeForm.cuentaAhorroId || "",
+				porcentajeAhorro: incomeForm.cuentaAhorroId ? savingsPercent : 0,
 				frecuencia: incomeForm.frecuencia,
 				fechaProximoPago: nextDueDate,
 				diaVencimiento: firstDueDay,
@@ -929,6 +964,8 @@ const Obligaciones = ({ isOpen, onClose }) => {
 			nombre: income.nombre || "",
 			valor: formatMoneyInput(String(Number(income.valor || 0))),
 			cuentaId: income.cuentaId || "",
+			cuentaAhorroId: income.cuentaAhorroId || "",
+			porcentajeAhorro: String(income.porcentajeAhorro || 50),
 			frecuencia: frequency,
 			fechaProximoPago: nextDueDate,
 			fechaPrimerPago: Number(income.proximoPagoNumero || 1) === 2
@@ -1090,6 +1127,99 @@ const Obligaciones = ({ isOpen, onClose }) => {
 		} catch (error) {
 			console.error("Error eliminando ingreso recurrente:", error);
 			showToast("No se pudo eliminar el ingreso recurrente", "error");
+		} finally {
+			setLoading(false);
+		}
+	};
+
+	const saveQuickIncome = async (event) => {
+		event.preventDefault();
+		const user = auth.currentUser;
+		const name = quickIncomeForm.nombre.trim().toUpperCase();
+		const mainAccount = accounts.find((account) => account.id === quickIncomeForm.cuentaId);
+		const destinationAccount = accounts.find((account) => account.id === quickIncomeForm.cuentaDestinoId);
+		const mainPercent = Number(quickIncomeForm.porcentajeCuenta);
+		if (!user) {
+			showToast("Necesitas iniciar sesión", "error");
+			return;
+		}
+		if (!name || !mainAccount || mainAccount.tipoCuenta === "credito") {
+			showToast("Indica un motivo y una cuenta receptora válida", "error");
+			return;
+		}
+		if (quickIncomeForm.cuentaDestinoId && (
+			!destinationAccount ||
+			destinationAccount.tipoCuenta === "credito" ||
+			destinationAccount.id === mainAccount.id ||
+			!Number.isInteger(mainPercent) ||
+			mainPercent < 1 ||
+			mainPercent > 99
+		)) {
+			showToast("Selecciona otra cuenta y define un porcentaje entre 1% y 99%", "error");
+			return;
+		}
+
+		const quickIncomeData = {
+			usuarioId: user.uid,
+			nombre: name,
+			cuentaId: mainAccount.id,
+			cuentaDestinoId: quickIncomeForm.cuentaDestinoId || "",
+			porcentajeCuenta: quickIncomeForm.cuentaDestinoId ? mainPercent : 100,
+			ultimaActualizacion: serverTimestamp(),
+		};
+		setLoading(true);
+		try {
+			if (editingQuickIncomeId) {
+				await updateDoc(doc(db, "ingresosRapidos", editingQuickIncomeId), quickIncomeData);
+				setQuickIncomes((current) => current.map((item) =>
+					item.id === editingQuickIncomeId ? { ...item, ...quickIncomeData } : item
+				).sort((a, b) => String(a.nombre).localeCompare(String(b.nombre), "es")));
+				showToast("Ingreso rápido actualizado", "success");
+			} else {
+				const createdData = {
+					...quickIncomeData,
+					activa: true,
+					fechaCreacion: serverTimestamp(),
+				};
+				const quickIncomeRef = await addDoc(collection(db, "ingresosRapidos"), createdData);
+				setQuickIncomes((current) => [...current, { id: quickIncomeRef.id, ...createdData }]
+					.sort((a, b) => String(a.nombre).localeCompare(String(b.nombre), "es")));
+				showToast("Ingreso rápido creado", "success");
+			}
+			setQuickIncomeForm(initialQuickIncomeForm());
+			setEditingQuickIncomeId("");
+		} catch (error) {
+			console.error("Error guardando ingreso rápido:", error);
+			showToast("No se pudo guardar el ingreso rápido", "error");
+		} finally {
+			setLoading(false);
+		}
+	};
+
+	const editQuickIncome = (income) => {
+		setEditingQuickIncomeId(income.id);
+		setQuickIncomeForm({
+			nombre: income.nombre || "",
+			cuentaId: income.cuentaId || "",
+			cuentaDestinoId: income.cuentaDestinoId || "",
+			porcentajeCuenta: String(income.porcentajeCuenta ?? 50),
+		});
+	};
+
+	const deleteQuickIncome = async (income) => {
+		if (!window.confirm(`¿Eliminar el ingreso rápido "${income.nombre}"?`)) return;
+		setLoading(true);
+		try {
+			await deleteDoc(doc(db, "ingresosRapidos", income.id));
+			setQuickIncomes((current) => current.filter((item) => item.id !== income.id));
+			if (editingQuickIncomeId === income.id) {
+				setEditingQuickIncomeId("");
+				setQuickIncomeForm(initialQuickIncomeForm());
+			}
+			showToast("Ingreso rápido eliminado", "success");
+		} catch (error) {
+			console.error("Error eliminando ingreso rápido:", error);
+			showToast("No se pudo eliminar el ingreso rápido", "error");
 		} finally {
 			setLoading(false);
 		}
@@ -1570,7 +1700,7 @@ const Obligaciones = ({ isOpen, onClose }) => {
 				<span>Cuenta para pagar</span>
 				<select required value={form.cuentaId} onChange={(event) => setForm((current) => ({ ...current, cuentaId: event.target.value }))}>
 					<option value="">Selecciona una cuenta</option>
-					{accounts.filter((account) => (account.tipoCuenta || "gastos") === "gastos").map((account) => (
+					{accounts.filter((account) => (account.tipoCuenta || "gastos") !== "credito").map((account) => (
 						<option key={account.id} value={account.id}>{account.banco} · {account.nombre}</option>
 					))}
 				</select>
@@ -1600,7 +1730,7 @@ const Obligaciones = ({ isOpen, onClose }) => {
 				</label>
 			)}
 			<div className="obligaciones-form__actions">
-				<button className="obligaciones-submit" type="submit" disabled={loading || accounts.filter((account) => (account.tipoCuenta || "gastos") === "gastos").length === 0}>
+				<button className="obligaciones-submit" type="submit" disabled={loading || accounts.filter((account) => (account.tipoCuenta || "gastos") !== "credito").length === 0}>
 					{editingId ? "Guardar cambios" : "Registrar obligación"}
 				</button>
 				{editingId && (
@@ -1609,8 +1739,15 @@ const Obligaciones = ({ isOpen, onClose }) => {
 					</button>
 				)}
 			</div>
-			{accounts.filter((account) => (account.tipoCuenta || "gastos") === "gastos").length === 0 && (
-				<p className="obligaciones-hint">Primero necesitas una cuenta de gastos para pagar obligaciones.</p>
+			{accounts.filter((account) => (account.tipoCuenta || "gastos") !== "credito").length === 0 && (
+				<div className="obligaciones-account-empty">
+					<p className="obligaciones-hint">Primero crea una cuenta de gastos o ahorros para pagar obligaciones.</p>
+					{onOpenCuentas && (
+						<button className="obligaciones-cancel" type="button" onClick={onOpenCuentas}>
+							Crear cuenta
+						</button>
+					)}
+				</div>
 			)}
 		</>
 	);
@@ -1627,13 +1764,41 @@ const Obligaciones = ({ isOpen, onClose }) => {
 			</label>
 			<label>
 				<span>Cuenta donde recibir</span>
-				<select required value={incomeForm.cuentaId} onChange={(event) => setIncomeForm((current) => ({ ...current, cuentaId: event.target.value }))}>
+				<select required value={incomeForm.cuentaId} onChange={(event) => setIncomeForm((current) => ({
+					...current,
+					cuentaId: event.target.value,
+					...(current.cuentaAhorroId === event.target.value ? { cuentaAhorroId: "" } : {}),
+				}))}>
 					<option value="">Selecciona una cuenta</option>
 					{accounts.filter((account) => account.tipoCuenta !== "credito").map((account) => (
 						<option key={account.id} value={account.id}>{account.banco} · {account.nombre}</option>
 					))}
 				</select>
 			</label>
+			<label>
+				<span>Ahorrar parte del ingreso (opcional)</span>
+				<select value={incomeForm.cuentaAhorroId} onChange={(event) => setIncomeForm((current) => ({ ...current, cuentaAhorroId: event.target.value }))}>
+					<option value="">No separar a ahorros</option>
+					{accounts.filter((account) => account.tipoCuenta === "ahorros" && account.id !== incomeForm.cuentaId).map((account) => (
+						<option key={account.id} value={account.id}>{account.banco} · {account.nombre}</option>
+					))}
+				</select>
+			</label>
+			{incomeForm.cuentaAhorroId && (
+				<label>
+					<span>Porcentaje que va a ahorros</span>
+					<input
+						required
+						type="number"
+						min="1"
+						max="99"
+						step="1"
+						value={incomeForm.porcentajeAhorro}
+						onChange={(event) => setIncomeForm((current) => ({ ...current, porcentajeAhorro: event.target.value }))}
+					/>
+					<small>Al registrar el ingreso desde Inicio o Movimientos, esta parte se abonará automáticamente a ahorros.</small>
+				</label>
+			)}
 			<label>
 				<span>Frecuencia</span>
 				<select value={incomeForm.frecuencia} onChange={(event) => setIncomeForm((current) => ({ ...current, frecuencia: event.target.value }))}>
@@ -1664,6 +1829,97 @@ const Obligaciones = ({ isOpen, onClose }) => {
 				</button>
 				{editingIncomeId && (
 					<button className="obligaciones-cancel" type="button" onClick={closeIncomeEditor} disabled={loading}>
+						Cancelar
+					</button>
+				)}
+			</div>
+		</>
+	);
+
+	const renderQuickIncomeFields = () => (
+		<>
+			<label>
+				<span>Motivo del ingreso</span>
+				<input
+					required
+					value={quickIncomeForm.nombre}
+					onChange={(event) => setQuickIncomeForm((current) => ({
+						...current,
+						nombre: event.target.value.toUpperCase(),
+					}))}
+					placeholder="Nómina, ventas, renta..."
+				/>
+			</label>
+			<label>
+				<span>Cuenta que recibe el porcentaje</span>
+				<select
+					required
+					value={quickIncomeForm.cuentaId}
+					onChange={(event) => setQuickIncomeForm((current) => ({
+						...current,
+						cuentaId: event.target.value,
+						...(current.cuentaDestinoId === event.target.value ? { cuentaDestinoId: "" } : {}),
+					}))}
+				>
+					<option value="">Selecciona una cuenta</option>
+					{accounts.filter((account) => account.tipoCuenta !== "credito").map((account) => (
+						<option key={account.id} value={account.id}>{account.banco} · {account.nombre}</option>
+					))}
+				</select>
+			</label>
+			<label>
+				<span>Cuenta que recibe el resto (opcional)</span>
+				<select
+					value={quickIncomeForm.cuentaDestinoId}
+					onChange={(event) => setQuickIncomeForm((current) => ({
+						...current,
+						cuentaDestinoId: event.target.value,
+					}))}
+				>
+					<option value="">Todo a la primera cuenta</option>
+					{accounts.filter((account) =>
+						account.tipoCuenta !== "credito" && account.id !== quickIncomeForm.cuentaId
+					).map((account) => (
+						<option key={account.id} value={account.id}>{account.banco} · {account.nombre}</option>
+					))}
+				</select>
+			</label>
+			{quickIncomeForm.cuentaDestinoId && (
+				<label>
+					<span>Porcentaje que va a la primera cuenta</span>
+					<input
+						required
+						type="number"
+						min="1"
+						max="99"
+						step="1"
+						value={quickIncomeForm.porcentajeCuenta}
+						onChange={(event) => setQuickIncomeForm((current) => ({
+							...current,
+							porcentajeCuenta: event.target.value,
+						}))}
+					/>
+					<small>El porcentaje restante se abonará a la segunda cuenta.</small>
+				</label>
+			)}
+			<div className="obligaciones-form__actions">
+				<button
+					className="obligaciones-submit"
+					type="submit"
+					disabled={loading || accounts.filter((account) => account.tipoCuenta !== "credito").length === 0}
+				>
+					{editingQuickIncomeId ? "Guardar ingreso rápido" : "Crear ingreso rápido"}
+				</button>
+				{editingQuickIncomeId && (
+					<button
+						className="obligaciones-cancel"
+						type="button"
+						onClick={() => {
+							setEditingQuickIncomeId("");
+							setQuickIncomeForm(initialQuickIncomeForm());
+						}}
+						disabled={loading}
+					>
 						Cancelar
 					</button>
 				)}
@@ -2070,35 +2326,100 @@ const Obligaciones = ({ isOpen, onClose }) => {
 
 				{activeView === "incomes" && (
 					<>
-						<form className="obligaciones-form" onSubmit={handleIncomeSubmit}>
-							{renderIncomeFields()}
-						</form>
-						<section className="obligaciones-list" aria-labelledby="recurring-incomes-title">
-							<div className="obligaciones-list__heading">
-								<h2 id="recurring-incomes-title">Tus ingresos recurrentes</h2>
-								<span>{recurringIncomes.length}</span>
-							</div>
-							{recurringIncomes.length === 0 ? (
-								<p className="obligaciones-empty">Todavía no has registrado ingresos recurrentes.</p>
-							) : recurringIncomes.map((income) => (
-								<article className={`obligacion-row${income.activa ? "" : " obligacion-row--paused"}`} key={income.id}>
-									<div className="obligacion-row__details">
-										<strong>{income.nombre}</strong>
-										<span>${Number(income.valor || 0).toLocaleString("es-CO")} · {formatObligationSchedule(income)} · {income.cuentaNombre}</span>
-										<span>{income.activa ? "Próximo ingreso" : "Pausado"}: {formatObligationDate(income.fechaProximoPago)}</span>
+						<div className="obligaciones-tabs obligaciones-income-tabs" role="tablist" aria-label="Tipo de ingreso">
+							<button
+								className={incomeSection === "recurring" ? "obligaciones-tab obligaciones-tab--active" : "obligaciones-tab"}
+								type="button"
+								role="tab"
+								aria-selected={incomeSection === "recurring"}
+								onClick={() => setIncomeSection("recurring")}
+							>
+								Ingresos recurrentes <span>{recurringIncomes.length}</span>
+							</button>
+							<button
+								className={incomeSection === "quick" ? "obligaciones-tab obligaciones-tab--active" : "obligaciones-tab"}
+								type="button"
+								role="tab"
+								aria-selected={incomeSection === "quick"}
+								onClick={() => setIncomeSection("quick")}
+							>
+								Ingresos rápidos <span>{quickIncomes.length}</span>
+							</button>
+						</div>
+						{incomeSection === "recurring" ? (
+							<>
+								<form className="obligaciones-form" onSubmit={handleIncomeSubmit}>
+									{renderIncomeFields()}
+								</form>
+								<section className="obligaciones-list" aria-labelledby="recurring-incomes-title">
+									<div className="obligaciones-list__heading">
+										<h2 id="recurring-incomes-title">Tus ingresos recurrentes</h2>
+										<span>{recurringIncomes.length}</span>
 									</div>
-									<button type="button" onClick={() => toggleRecurringIncome(income)} disabled={loading}>
-										{income.activa ? "Pausar" : "Reactivar"}
-									</button>
-									<button type="button" onClick={() => editRecurringIncome(income)} disabled={loading}>
-										Editar
-									</button>
-									<button className="obligacion-row__delete" type="button" onClick={() => deleteRecurringIncome(income)} disabled={loading}>
-										Eliminar
-									</button>
-								</article>
-							))}
-						</section>
+									{recurringIncomes.length === 0 ? (
+										<p className="obligaciones-empty">Todavía no has registrado ingresos recurrentes.</p>
+									) : recurringIncomes.map((income) => (
+										<article className={`obligacion-row${income.activa ? "" : " obligacion-row--paused"}`} key={income.id}>
+											<div className="obligacion-row__details">
+												<strong>{income.nombre}</strong>
+												<span>${Number(income.valor || 0).toLocaleString("es-CO")} · {formatObligationSchedule(income)} · {income.cuentaNombre}</span>
+												<span>{income.activa ? "Próximo ingreso" : "Pausado"}: {formatObligationDate(income.fechaProximoPago)}</span>
+											</div>
+											<button type="button" onClick={() => toggleRecurringIncome(income)} disabled={loading}>
+												{income.activa ? "Pausar" : "Reactivar"}
+											</button>
+											<button type="button" onClick={() => editRecurringIncome(income)} disabled={loading}>
+												Editar
+											</button>
+											<button className="obligacion-row__delete" type="button" onClick={() => deleteRecurringIncome(income)} disabled={loading}>
+												Eliminar
+											</button>
+										</article>
+									))}
+								</section>
+							</>
+						) : (
+							<>
+								<p className="obligaciones-quick-income-intro">
+									Define un motivo y cómo se reparte. En Inicio solo seleccionarás este ingreso y escribirás el valor recibido.
+								</p>
+								<form className="obligaciones-form" onSubmit={saveQuickIncome}>
+									{renderQuickIncomeFields()}
+								</form>
+								<section className="obligaciones-list" aria-labelledby="quick-incomes-title">
+									<div className="obligaciones-list__heading">
+										<h2 id="quick-incomes-title">Ingresos rápidos configurados</h2>
+										<span>{quickIncomes.length}</span>
+									</div>
+									{quickIncomes.length === 0 ? (
+										<p className="obligaciones-empty">Todavía no has configurado ingresos rápidos.</p>
+									) : quickIncomes.map((income) => {
+										const mainAccount = accounts.find((account) => account.id === income.cuentaId);
+										const destinationAccount = accounts.find((account) => account.id === income.cuentaDestinoId);
+										const mainAccountLabel = [mainAccount?.banco, mainAccount?.nombre]
+											.filter(Boolean).join(" · ") || "Cuenta no disponible";
+										const destinationAccountLabel = [destinationAccount?.banco, destinationAccount?.nombre]
+											.filter(Boolean).join(" · ") || "Cuenta no disponible";
+										return (
+											<article className="obligacion-row" key={income.id}>
+												<div className="obligacion-row__details">
+													<strong>{income.nombre}</strong>
+													<span>{mainAccountLabel}{income.cuentaDestinoId
+														? ` · ${income.porcentajeCuenta}% / ${100 - Number(income.porcentajeCuenta)}% a ${destinationAccountLabel}`
+														: " · 100% a esta cuenta"}</span>
+												</div>
+												<button type="button" onClick={() => editQuickIncome(income)} disabled={loading}>
+													Editar
+												</button>
+												<button className="obligacion-row__delete" type="button" onClick={() => deleteQuickIncome(income)} disabled={loading}>
+													Eliminar
+												</button>
+											</article>
+										);
+									})}
+								</section>
+							</>
+						)}
 					</>
 				)}
 			</main>

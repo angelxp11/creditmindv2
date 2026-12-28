@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Check } from "lucide-react";
+import { Check, X } from "lucide-react";
 import { auth, db } from "../../server/api";
 import {
   collection,
@@ -19,6 +19,7 @@ import { formatObligationDate, formatObligationSchedule, getLocalDateString, get
 import { getAccountCardImage } from "../../resources/imagenes/tarjetas/accountCard";
 import { addCreditInstallmentToStatement, applyCreditAdvance, applyCreditPayment, applyCreditPurchase, getCreditInstallmentAmounts, getCreditInstallmentSchedule, getCreditStatementDates, getCreditStatementForPurchase } from "../cuentas/creditAccountUtils";
 import { getSimilarMovements } from "./tagSuggestionUtils";
+import { calculateIncomeSplit } from "./ingresos/incomeSplitUtils";
 import {
   getDefaultCreditInstallments,
   getIdentifiedMovementHistory,
@@ -129,7 +130,7 @@ const parseMoney = (value) => {
   return Number(String(value).replace(/\./g, ""));
 };
 
-const Movimientos = ({ isOpen, onClose }) => {
+const Movimientos = ({ isOpen, onClose, quickMode = false }) => {
   const [formValues, setFormValues] = useState(initialForm);
   const [tags, setTags] = useState([]);
   const [tagInput, setTagInput] = useState("");
@@ -202,49 +203,51 @@ const Movimientos = ({ isOpen, onClose }) => {
             .sort((a, b) => String(a.fechaProgramada).localeCompare(String(b.fechaProgramada)))
         );
 
-        const obligationsSnapshot = await getDocs(
-          query(collection(db, "obligaciones"), where("usuarioId", "==", user.uid))
-        );
-        const recurringIncomesSnapshot = await getDocs(
-          query(collection(db, "ingresosRecurrentes"), where("usuarioId", "==", user.uid))
-        );
-        const currentMonth = getLocalDateString().slice(0, 7);
-        const currentObligations = obligationsSnapshot.docs
-          .map((obligationDoc) => ({ id: obligationDoc.id, ...obligationDoc.data() }))
-          .filter((obligation) =>
-            !obligation.anulada && (obligation.activa ||
-              wasObligationPaidThisMonth(obligation, currentMonth))
-          )
-          .sort((a, b) => String(a.fechaProximoPago).localeCompare(String(b.fechaProximoPago)));
-        setObligations(currentObligations);
-        const defaultFundingAccount = spendableAccounts.find((account) => account.esDefault) || spendableAccounts[0];
-        setObligationPaymentAccounts(Object.fromEntries(
-          currentObligations
-            .filter((obligation) => obligation.tipo === "pago_tarjeta")
-            .map((obligation) => [obligation.id, defaultFundingAccount?.id || ""])
-        ));
-        setObligationPaymentAmounts(Object.fromEntries(
-          currentObligations.map((obligation) => [
-            obligation.id,
-            formatMoneyInput(String(obligation.tipo === "pago_tarjeta"
-              ? Number(obligation.montoPendiente ?? obligation.valor ?? 0)
-              : Math.min(
-                Number(obligation.valor || 0),
-                Number(obligation.deudaRestante ?? obligation.valor ?? 0)
-              ))),
-          ])
-        ));
-        const activeRecurringIncomes = recurringIncomesSnapshot.docs
-          .map((incomeDoc) => ({ id: incomeDoc.id, ...incomeDoc.data() }))
-          .filter((income) => income.activa)
-          .sort((a, b) => String(a.fechaProximoPago).localeCompare(String(b.fechaProximoPago)));
-        setRecurringIncomes(activeRecurringIncomes);
-        setRecurringIncomeAmounts(Object.fromEntries(
-          activeRecurringIncomes.map((income) => [
-            income.id,
-            formatMoneyInput(String(Number(income.valor || 0))),
-          ])
-        ));
+        if (!quickMode) {
+          const obligationsSnapshot = await getDocs(
+            query(collection(db, "obligaciones"), where("usuarioId", "==", user.uid))
+          );
+          const recurringIncomesSnapshot = await getDocs(
+            query(collection(db, "ingresosRecurrentes"), where("usuarioId", "==", user.uid))
+          );
+          const currentMonth = getLocalDateString().slice(0, 7);
+          const currentObligations = obligationsSnapshot.docs
+            .map((obligationDoc) => ({ id: obligationDoc.id, ...obligationDoc.data() }))
+            .filter((obligation) =>
+              !obligation.anulada && (obligation.activa ||
+                wasObligationPaidThisMonth(obligation, currentMonth))
+            )
+            .sort((a, b) => String(a.fechaProximoPago).localeCompare(String(b.fechaProximoPago)));
+          setObligations(currentObligations);
+          const defaultFundingAccount = spendableAccounts.find((account) => account.esDefault) || spendableAccounts[0];
+          setObligationPaymentAccounts(Object.fromEntries(
+            currentObligations
+              .filter((obligation) => obligation.tipo === "pago_tarjeta")
+              .map((obligation) => [obligation.id, defaultFundingAccount?.id || ""])
+          ));
+          setObligationPaymentAmounts(Object.fromEntries(
+            currentObligations.map((obligation) => [
+              obligation.id,
+              formatMoneyInput(String(obligation.tipo === "pago_tarjeta"
+                ? Number(obligation.montoPendiente ?? obligation.valor ?? 0)
+                : Math.min(
+                  Number(obligation.valor || 0),
+                  Number(obligation.deudaRestante ?? obligation.valor ?? 0)
+                ))),
+            ])
+          ));
+          const activeRecurringIncomes = recurringIncomesSnapshot.docs
+            .map((incomeDoc) => ({ id: incomeDoc.id, ...incomeDoc.data() }))
+            .filter((income) => income.activa)
+            .sort((a, b) => String(a.fechaProximoPago).localeCompare(String(b.fechaProximoPago)));
+          setRecurringIncomes(activeRecurringIncomes);
+          setRecurringIncomeAmounts(Object.fromEntries(
+            activeRecurringIncomes.map((income) => [
+              income.id,
+              formatMoneyInput(String(Number(income.valor || 0))),
+            ])
+          ));
+        }
 
         // Cargar historial de movimientos
         const [userMovementsSnapshot, usuarioMovementsSnapshot, userSnapshot] = await Promise.all([
@@ -296,7 +299,7 @@ const Movimientos = ({ isOpen, onClose }) => {
       setRecurringIncomeAmounts({});
       fetchAccounts();
     }
-  }, [isOpen]);
+  }, [isOpen, quickMode]);
 
   const formatMoneyInput = (value) => {
     const digits = value.replace(/\D/g, "");
@@ -1658,7 +1661,13 @@ const Movimientos = ({ isOpen, onClose }) => {
 
     const incomeRef = doc(db, "ingresosRecurrentes", income.id);
     const accountRef = doc(db, "cuentas", income.cuentaId);
+    const savingsAccountRef = income.cuentaAhorroId
+      ? doc(db, "cuentas", income.cuentaAhorroId)
+      : null;
     const movementRef = doc(collection(db, "movimientos"));
+    const savingsMovementRef = income.cuentaAhorroId
+      ? doc(collection(db, "movimientos"))
+      : null;
     const receivedAt = new Date();
 
     setLoading(true);
@@ -1671,14 +1680,42 @@ const Movimientos = ({ isOpen, onClose }) => {
         }
         const accountSnapshot = await transaction.get(accountRef);
         if (!accountSnapshot.exists()) throw new Error("ACCOUNT_UNAVAILABLE");
+        const savingsAccountSnapshot = savingsAccountRef
+          ? await transaction.get(savingsAccountRef)
+          : null;
         const currentIncome = incomeSnapshot.data();
         const account = accountSnapshot.data();
+        if (currentIncome.cuentaId !== income.cuentaId ||
+          (currentIncome.cuentaAhorroId || "") !== (income.cuentaAhorroId || "")) {
+          throw new Error("RECURRING_INCOME_CHANGED");
+        }
         if (account.usuarioId !== user.uid || account.tipoCuenta === "credito") {
           throw new Error("ACCOUNT_UNAVAILABLE");
         }
         const balance = Number(account.saldo || 0);
-        if (!Number.isSafeInteger(balance + amount)) {
+        const splitPercent = Number(currentIncome.porcentajeAhorro || 0);
+        const { mainAmount, savingsAmount } = calculateIncomeSplit(
+          amount,
+          currentIncome.cuentaAhorroId || "",
+          splitPercent
+        );
+        if (!Number.isSafeInteger(balance + mainAmount)) {
           throw new Error("INVALID_INCOME_AMOUNT");
+        }
+        let savingsAccount;
+        let savingsBalance = 0;
+        if (savingsAccountRef) {
+          if (!savingsAccountSnapshot?.exists()) throw new Error("SAVINGS_ACCOUNT_UNAVAILABLE");
+          savingsAccount = savingsAccountSnapshot.data();
+          if (savingsAccount.usuarioId !== user.uid ||
+            savingsAccount.tipoCuenta !== "ahorros" ||
+            currentIncome.cuentaAhorroId === currentIncome.cuentaId) {
+            throw new Error("SAVINGS_ACCOUNT_UNAVAILABLE");
+          }
+          savingsBalance = Number(savingsAccount.saldo || 0);
+          if (!Number.isSafeInteger(savingsBalance + savingsAmount)) {
+            throw new Error("INVALID_INCOME_AMOUNT");
+          }
         }
         if (currentIncome.frecuencia === "quincenal" &&
           !isRecurringIncomeAvailable(currentIncome, receivedAt)) {
@@ -1697,34 +1734,61 @@ const Movimientos = ({ isOpen, onClose }) => {
           currentPaymentNumber
         );
         transaction.update(accountRef, {
-          saldo: balance + amount,
+          saldo: balance + mainAmount,
           ultimaActualizacion: serverTimestamp(),
         });
+        if (savingsAccountRef) {
+          transaction.update(savingsAccountRef, {
+            saldo: savingsBalance + savingsAmount,
+            ultimaActualizacion: serverTimestamp(),
+          });
+        }
         transaction.update(incomeRef, {
           fechaUltimoIngreso: currentIncome.fechaProximoPago,
           fechaUltimoPago: serverTimestamp(),
           fechaProximoPago: nextDueDate,
           proximoPagoNumero: nextPaymentNumber,
         });
-        transaction.set(movementRef, {
+        const movementData = (targetAccount, targetAccountId, value, portion) => ({
           userId: user.uid,
           usuarioId: user.uid,
-          cuentaId: currentIncome.cuentaId,
-          cuentaBanco: account.banco || "",
-          cuentaNombre: account.nombre || "",
-          valor: amount,
+          cuentaId: targetAccountId,
+          cuentaBanco: targetAccount.banco || "",
+          cuentaNombre: targetAccount.nombre || "",
+          valor: value,
           descripcion: currentIncome.nombre,
           tipo: "ingreso_recurrente",
-          origen: "ingreso_recurrente",
+          origen: "ingreso_rapido",
           ingresoRecurrenteId: income.id,
+          valorIngresoTotal: amount,
+          parteIngreso: portion,
           fechaHora: receivedAt,
           fechaCreacion: serverTimestamp(),
         });
-        return { balance: balance + amount, nextDueDate, nextPaymentNumber };
+        transaction.set(
+          movementRef,
+          movementData(account, currentIncome.cuentaId, mainAmount, savingsAmount ? "principal" : "completo")
+        );
+        if (savingsMovementRef && savingsAccount) {
+          transaction.set(
+            savingsMovementRef,
+            movementData(savingsAccount, currentIncome.cuentaAhorroId, savingsAmount, "ahorro")
+          );
+        }
+        return {
+          balance: balance + mainAmount,
+          savingsBalance: savingsBalance + savingsAmount,
+          savingsAmount,
+          savingsAccountId: currentIncome.cuentaAhorroId || "",
+          nextDueDate,
+          nextPaymentNumber,
+        };
       });
 
       setAccounts((current) => current.map((account) => account.id === income.cuentaId
         ? { ...account, saldo: payment.balance }
+        : account.id === payment.savingsAccountId
+          ? { ...account, saldo: payment.savingsBalance }
         : account));
       setRecurringIncomes((current) => current.map((item) => item.id === income.id
         ? {
@@ -1737,7 +1801,12 @@ const Movimientos = ({ isOpen, onClose }) => {
         ...current,
         [income.id]: formatMoneyInput(String(Number(income.valor || 0))),
       }));
-      showToast(`Ingreso registrado. Próximo: ${formatObligationDate(payment.nextDueDate)}`, "success");
+      showToast(
+        payment.savingsAccountId
+          ? `Ingreso registrado; se separaron $${Number(payment.savingsAmount).toLocaleString("es-CO")} a ahorros. Próximo: ${formatObligationDate(payment.nextDueDate)}`
+          : `Ingreso registrado. Próximo: ${formatObligationDate(payment.nextDueDate)}`,
+        "success"
+      );
     } catch (error) {
       console.error("Error aceptando ingreso recurrente:", error);
       if (error.message === "RECURRING_INCOME_UNAVAILABLE") {
@@ -1746,6 +1815,14 @@ const Movimientos = ({ isOpen, onClose }) => {
         showToast("La cuenta receptora ya no está disponible", "error");
       } else if (error.message === "INVALID_INCOME_AMOUNT") {
         showToast("El saldo resultante supera el valor permitido", "error");
+      } else if (error.message === "SAVINGS_ACCOUNT_UNAVAILABLE") {
+        showToast("La cuenta de ahorros configurada ya no está disponible", "error");
+      } else if (error.message === "INCOME_SPLIT_AMOUNT_TOO_SMALL") {
+        showToast("El importe debe ser suficiente para dividirlo entre ambas cuentas", "error");
+      } else if (error.message === "INVALID_INCOME_SPLIT") {
+        showToast("La configuración del reparto no es válida", "error");
+      } else if (error.message === "RECURRING_INCOME_CHANGED") {
+        showToast("La configuración del ingreso cambió; vuelve a cargar la página", "error");
       } else if (error.message === "INCOME_TOO_EARLY") {
         showToast("Este ingreso se habilitará 4 días antes del próximo pago", "error");
       } else {
@@ -2366,6 +2443,7 @@ const Movimientos = ({ isOpen, onClose }) => {
           ? `Compra registrada como deuda: ${installments} cuotas mensuales de $${formatMoney(creditResult.installmentAmount)}`
           : "Compra registrada con tarjeta de crédito", "success");
         resetForm();
+        if (quickMode) onClose();
         return;
       }
 
@@ -2411,7 +2489,8 @@ const Movimientos = ({ isOpen, onClose }) => {
 
       showToast("Movimiento registrado correctamente", "success");
       resetForm();
-      // Mantener modal abierto: no llamar a onClose()
+      if (quickMode) onClose();
+      // El registro normal mantiene el formulario abierto.
     } catch (error) {
       console.error("Error guardando movimiento:", error);
       showToast(error.message === "CREDIT_LIMIT_EXCEEDED"
@@ -2464,26 +2543,41 @@ const Movimientos = ({ isOpen, onClose }) => {
   }
 
   return (
-    <div className="mov-page">
+    <div
+      className={`mov-page${quickMode ? " mov-page--quick" : ""}`}
+      onMouseDown={(event) => {
+        if (quickMode && event.target === event.currentTarget && !loading) onClose();
+      }}
+    >
       {loading && <Loading message="Procesando movimiento..." />}
       <div className="mov-panel">
 
         {/* HEADER */}
         <div className="mov-header">
           <div className="mov-header-text">
-            <h2>{mode === "pago" ? "Registrar pago" : mode === "avance" ? "Registrar avance" : "Crear presupuesto"}</h2>
+            <h2>{quickMode ? "Pago rápido" : mode === "pago" ? "Registrar pago" : mode === "avance" ? "Registrar avance" : "Crear presupuesto"}</h2>
             <p>
-              {mode === "pago"
+              {quickMode
+                ? "Selecciona la cuenta, el valor, el lugar y los tags para registrar el pago."
+                : mode === "pago"
                 ? "Llena los datos de la compra y pulsa Pagar."
                 : mode === "avance"
                 ? "Registra un avance con tarjeta, elige dónde recibir el dinero y difiere el cargo al máximo de cuotas."
                 : "Reserva una parte de tu saldo y decide después cuándo aceptarla."}
             </p>
           </div>
-          <button className="mov-close" onClick={onClose}>Cerrar</button>
+          <button
+            type="button"
+            className="mov-close"
+            aria-label={quickMode ? "Cerrar pago rápido" : "Cerrar"}
+            disabled={quickMode && loading}
+            onClick={onClose}
+          >
+            {quickMode ? <X size={20} aria-hidden="true" /> : "Cerrar"}
+          </button>
         </div>
 
-        <div className="mov-mode-switch" role="tablist" aria-label="Tipo de movimiento">
+        {!quickMode && <div className="mov-mode-switch" role="tablist" aria-label="Tipo de movimiento">
           <button
             type="button"
             className={mode === "pago" ? "mov-mode-btn mov-mode-btn--active" : "mov-mode-btn"}
@@ -2505,7 +2599,7 @@ const Movimientos = ({ isOpen, onClose }) => {
           >
             Crear presupuesto
           </button>
-        </div>
+        </div>}
 
         {/* FORM */}
         <form className="mov-form" onSubmit={handleSubmit}>
@@ -2700,7 +2794,7 @@ const Movimientos = ({ isOpen, onClose }) => {
             </div>
           )}
 
-          {(mode === "pago" || mode === "avance") && (
+          {!quickMode && (mode === "pago" || mode === "avance") && (
             <div className="mov-field">
               <label className="mov-checkbox-label" htmlFor="usePreviousDate">
                 <input
@@ -2912,11 +3006,11 @@ const Movimientos = ({ isOpen, onClose }) => {
           </div>
 
           <button className="mov-submit" type="submit">
-            {mode === "pago" ? "Pagar" : mode === "avance" ? "Registrar avance" : "Guardar presupuesto"}
+            {quickMode ? "Aceptar pago" : mode === "pago" ? "Pagar" : mode === "avance" ? "Registrar avance" : "Guardar presupuesto"}
           </button>
         </form>
 
-        {budgets.length > 0 && (
+        {!quickMode && budgets.length > 0 && (
           <section className="mov-budgets" aria-labelledby="budgets-title">
             <div className="mov-budgets__heading">
               <div>
@@ -2948,7 +3042,7 @@ const Movimientos = ({ isOpen, onClose }) => {
           </section>
         )}
 
-        {(pendingObligations.length > 0 || paidObligationsThisMonth.length > 0) && (
+        {!quickMode && (pendingObligations.length > 0 || paidObligationsThisMonth.length > 0) && (
           <section className="mov-budgets mov-obligations" aria-labelledby="obligations-title">
             <div className="mov-budgets__heading">
               <div>
@@ -3073,7 +3167,7 @@ const Movimientos = ({ isOpen, onClose }) => {
           </section>
         )}
 
-        {recurringIncomes.length > 0 && (
+        {!quickMode && recurringIncomes.length > 0 && (
           <section className="mov-budgets mov-recurring-incomes" aria-labelledby="recurring-incomes-title">
             <div className="mov-budgets__heading">
               <div>
@@ -3149,7 +3243,7 @@ const Movimientos = ({ isOpen, onClose }) => {
         )}
 
       </div>
-      {obligationPaymentModal && (
+      {!quickMode && obligationPaymentModal && (
         <div
           className="mov-obligation-modal-overlay"
           onMouseDown={(event) => {

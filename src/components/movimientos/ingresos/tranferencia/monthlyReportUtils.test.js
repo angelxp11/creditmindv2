@@ -1,6 +1,34 @@
 import { getLocalMonth, getMonthlyReportData } from "./monthlyReportUtils";
 
 describe("monthly report utilities", () => {
+	it("counts quick income entries on both split accounts as income", () => {
+		const report = getMonthlyReportData([
+			{
+				tipo: "ingreso_rapido",
+				descripcion: "Pago semanal",
+				cuentaId: "checking",
+				valor: 70000,
+				fechaHora: "2026-12-03T10:00:00",
+			},
+			{
+				tipo: "ingreso_rapido",
+				descripcion: "Pago semanal",
+				cuentaId: "savings",
+				valor: 30000,
+				fechaHora: "2026-12-03T10:00:00",
+			},
+		], [
+			{ id: "checking", banco: "Banco A", nombre: "Corriente" },
+			{ id: "savings", banco: "Banco B", nombre: "Ahorros" },
+		], "2026-12");
+
+		expect(report.totalIncome).toBe(100000);
+		expect(report.incomesByAccount.map(({ account, amount }) => ({ account, amount }))).toEqual([
+			{ account: "Banco A · Corriente", amount: 70000 },
+			{ account: "Banco B · Ahorros", amount: 30000 },
+		]);
+	});
+
 	it("summarizes monthly income, account outflows, loans, and obligation payments without internal transfers", () => {
 		const movements = [
 			{

@@ -2,6 +2,7 @@ const incomeTypes = new Set([
 	"ingreso",
 	"ingreso_interes",
 	"ingreso_recurrente",
+	"ingreso_rapido",
 	"devolucion_prestamo",
 ]);
 

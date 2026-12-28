@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Check, ChevronLeft, ChevronRight, ClipboardPaste, Coins, Info, MapPin, Receipt, X } from "lucide-react";
+import { Banknote, Check, ChevronLeft, ChevronRight, ClipboardPaste, CreditCard, Info, MapPin, Plus, Receipt, TrendingUp, X } from "lucide-react";
 import { auth, db } from "../../server/api";
 import {
   collection,
@@ -37,6 +37,7 @@ import {
   getShortcutTagSuggestions,
   parseShortcutMovement,
 } from "./shortcutUtils";
+import { calculateAccountSplit } from "../movimientos/ingresos/incomeSplitUtils";
 import { resolvePlaceName } from "../lugares/lugarUtils";
 import "./home.css";
 
@@ -166,6 +167,11 @@ const movementMatchesBudget = (budget, movement) => {
   );
 };
 
+const isIncomeMovement = (movement) =>
+  ["ingreso", "ingreso_interes", "ingreso_recurrente", "ingreso_rapido", "devolucion_prestamo"]
+    .includes(movement.tipo) ||
+  (!movement.tipo && Boolean(movement.descripcion) && !movement.establecimiento);
+
 const matchingMovementsForBudget = (budget, accountId, movements = [], categoryCatalog = []) => {
   if (!budget || !Array.isArray(movements)) {
     return 0;
@@ -193,7 +199,11 @@ const matchingMovementsForBudget = (budget, accountId, movements = [], categoryC
   ]);
 
   return movements
-    .filter((movement) => movement.cuentaId === accountId && movement.fechaHora)
+    .filter((movement) =>
+      !isIncomeMovement(movement) &&
+      movement.cuentaId === accountId &&
+      movement.fechaHora
+    )
     .filter((movement) => {
       const movementDate = new Date(
         movement.fechaHora?.seconds ? movement.fechaHora.toDate() : movement.fechaHora
@@ -205,12 +215,13 @@ const matchingMovementsForBudget = (budget, accountId, movements = [], categoryC
     .reduce((total, movement) => total + Math.abs(Number(movement.valor || 0)), 0);
 };
 
-const Home = () => {
+const Home = ({ onQuickPayment }) => {
   const user = auth.currentUser;
   const [accounts, setAccounts] = useState([]);
   const [defaultAccount, setDefaultAccount] = useState(null);
   const [savingsAccounts, setSavingsAccounts] = useState([]);
   const [creditAccounts, setCreditAccounts] = useState([]);
+  const [quickIncomeTemplates, setQuickIncomeTemplates] = useState([]);
   const [budgetedBalance, setBudgetedBalance] = useState(0);
   const [activeBudgetRows, setActiveBudgetRows] = useState([]);
   const [allObligations, setAllObligations] = useState([]);
@@ -224,6 +235,11 @@ const Home = () => {
   const [interestAccountId, setInterestAccountId] = useState("");
   const [interestAmount, setInterestAmount] = useState("");
   const [interestEntryMode, setInterestEntryMode] = useState("interest");
+  const [actionMenuOpen, setActionMenuOpen] = useState(false);
+  const [quickIncomeOpen, setQuickIncomeOpen] = useState(false);
+  const [quickIncomeId, setQuickIncomeId] = useState("");
+  const [quickIncomeAmount, setQuickIncomeAmount] = useState("");
+  const [savingQuickIncome, setSavingQuickIncome] = useState(false);
   const [quickPayObligation, setQuickPayObligation] = useState(null);
   const [quickPayAccountId, setQuickPayAccountId] = useState("");
   const [quickPayAmount, setQuickPayAmount] = useState("");
@@ -254,6 +270,15 @@ const Home = () => {
   }, [shortcutDraft, savingShortcut]);
 
   useEffect(() => {
+    if (!actionMenuOpen) return undefined;
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape") setActionMenuOpen(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [actionMenuOpen]);
+
+  useEffect(() => {
     if (!interestModalOpen) return undefined;
     const closeOnEscape = (event) => {
       if (event.key === "Escape" && !savingInterest) {
@@ -263,6 +288,19 @@ const Home = () => {
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [interestModalOpen, savingInterest]);
+
+  useEffect(() => {
+    if (!quickIncomeOpen) return undefined;
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape" && !savingQuickIncome) {
+        setQuickIncomeOpen(false);
+        setQuickIncomeId("");
+        setQuickIncomeAmount("");
+      }
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [quickIncomeOpen, savingQuickIncome]);
 
   useEffect(() => {
     if (!quickPayObligation) return undefined;
@@ -294,9 +332,11 @@ const Home = () => {
       }
 
       try {
-        const [accountsSnapshot, obligationsSnapshot] = await Promise.all([
+        const [accountsSnapshot, obligationsSnapshot, quickIncomesSnapshot, movementsSnapshot] = await Promise.all([
           getDocs(query(collection(db, "cuentas"), where("usuarioId", "==", user.uid))),
           getDocs(query(collection(db, "obligaciones"), where("usuarioId", "==", user.uid))),
+          getDocs(query(collection(db, "ingresosRapidos"), where("usuarioId", "==", user.uid))),
+          getDocs(query(collection(db, "movimientos"), where("userId", "==", user.uid))),
         ]);
 
         const accountDocs = accountsSnapshot.docs
@@ -304,6 +344,11 @@ const Home = () => {
           .sort((a, b) => (b.fechaCreacion?.toMillis?.() ?? 0) - (a.fechaCreacion?.toMillis?.() ?? 0));
         preloadAccountCardImages(accountDocs);
         setAccounts(accountDocs);
+        const quickIncomeDocs = quickIncomesSnapshot.docs
+          .map((incomeDoc) => ({ id: incomeDoc.id, ...incomeDoc.data() }));
+        setQuickIncomeTemplates(quickIncomeDocs);
+        const allMovements = movementsSnapshot.docs.map((movementDoc) => movementDoc.data());
+        setMovementHistory(allMovements);
         const account = accountDocs.find(
           (accountDoc) =>
             accountDoc.esDefault && (accountDoc.tipoCuenta || "gastos") === "gastos"
@@ -325,10 +370,9 @@ const Home = () => {
         setAllObligations(allObligations);
 
         if (account) {
-          const [budgetsSnapshot, categoriesSnapshot, movementsSnapshot, userSnapshot] = await Promise.all([
+          const [budgetsSnapshot, categoriesSnapshot, userSnapshot] = await Promise.all([
             getDocs(query(collection(db, "presupuestos"), where("usuarioId", "==", user.uid))),
             getDocs(query(collection(db, "categorias"), where("usuarioId", "==", user.uid))),
-            getDocs(query(collection(db, "movimientos"), where("userId", "==", user.uid))),
             getDoc(doc(db, "usuarios", user.uid)),
           ]);
           const pendingBudgets = budgetsSnapshot.docs
@@ -369,8 +413,6 @@ const Home = () => {
           setCategoryCatalog(categoryList);
           const places = userSnapshot.data()?.lugares;
           setSavedPlaces(Array.isArray(places) ? places : []);
-          const allMovements = movementsSnapshot.docs.map((movementDoc) => movementDoc.data());
-          setMovementHistory(allMovements);
           const matchingMovements = allMovements
             .filter((movement) => movement.cuentaId === account.id);
 
@@ -408,6 +450,25 @@ const Home = () => {
     (account) => account.id === interestAccountId
   );
   const enteredInterestValue = Number(interestAmount.replace(/\./g, ""));
+  const activeQuickIncomes = quickIncomeTemplates.filter((income) => income.activa !== false);
+  const selectedQuickIncome = activeQuickIncomes.find((income) => income.id === quickIncomeId);
+  const quickIncomePrimaryAccount = accounts.find((item) => item.id === selectedQuickIncome?.cuentaId);
+  const quickIncomeSecondaryAccount = accounts.find((item) => item.id === selectedQuickIncome?.cuentaDestinoId);
+  const quickIncomePrimaryAccountLabel = [
+    quickIncomePrimaryAccount?.banco,
+    quickIncomePrimaryAccount?.nombre,
+  ].filter(Boolean).join(" · ") || "la primera cuenta";
+  const quickIncomeSecondaryAccountLabel = [
+    quickIncomeSecondaryAccount?.banco,
+    quickIncomeSecondaryAccount?.nombre,
+  ].filter(Boolean).join(" · ") || "la segunda cuenta";
+  const quickIncomeAmountValue = Number(quickIncomeAmount.replace(/\./g, ""));
+  const quickIncomeSecondaryAmount = selectedQuickIncome?.cuentaDestinoId
+    ? quickIncomeAmountValue - Math.round(
+      quickIncomeAmountValue * Number(selectedQuickIncome.porcentajeCuenta || 0) / 100
+    )
+    : 0;
+  const quickIncomeMainAmount = quickIncomeAmountValue - quickIncomeSecondaryAmount;
   const selectedSavingsBalance = Number(selectedInterestAccount?.saldo || 0);
   const parsedInterestAmount = interestEntryMode === "balance"
     ? enteredInterestValue - selectedSavingsBalance
@@ -415,6 +476,197 @@ const Home = () => {
   const validInterestAmount = Number.isSafeInteger(parsedInterestAmount) && parsedInterestAmount > 0;
   const projectedInterestBalance = selectedSavingsBalance +
     (validInterestAmount ? parsedInterestAmount : 0);
+  const openQuickIncome = () => {
+    if (activeQuickIncomes.length === 0) {
+      showToast("Primero configura un ingreso rápido en Obligaciones > Ingresos recurrentes", "info");
+      return;
+    }
+    setQuickIncomeId(activeQuickIncomes.length === 1 ? activeQuickIncomes[0].id : "");
+    setQuickIncomeAmount("");
+    setQuickIncomeOpen(true);
+  };
+  const handleQuickIncomeAmountChange = (event) => {
+    const digits = event.target.value.replace(/\D/g, "");
+    setQuickIncomeAmount(digits.replace(/\B(?=(\d{3})+(?!\d))/g, "."));
+  };
+  const closeQuickIncome = () => {
+    if (savingQuickIncome) return;
+    setQuickIncomeOpen(false);
+    setQuickIncomeId("");
+    setQuickIncomeAmount("");
+  };
+  const handleQuickIncome = async (event) => {
+    event.preventDefault();
+    const user = auth.currentUser;
+    const income = activeQuickIncomes.find((item) => item.id === quickIncomeId);
+    const amount = Number(quickIncomeAmount.replace(/\./g, ""));
+    if (!user || !income) {
+      showToast("Selecciona un ingreso rápido válido", "error");
+      return;
+    }
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
+      showToast("Ingresa el valor recibido", "error");
+      return;
+    }
+    const splitPercent = Number(income.porcentajeCuenta || 100);
+    let incomeAmounts;
+    try {
+      incomeAmounts = calculateAccountSplit(amount, income.cuentaDestinoId, splitPercent);
+    } catch (error) {
+      showToast(error.message === "INCOME_SPLIT_AMOUNT_TOO_SMALL"
+        ? "El importe debe ser suficiente para dividirlo entre ambas cuentas"
+        : "La configuración del reparto no es válida", "error");
+      return;
+    }
+    const { primaryAmount: mainAmount, secondaryAmount: savingsAmount } = incomeAmounts;
+
+    const incomeRef = doc(db, "ingresosRapidos", income.id);
+    const mainAccountRef = doc(db, "cuentas", income.cuentaId);
+    const savingsAccountRef = income.cuentaDestinoId
+      ? doc(db, "cuentas", income.cuentaDestinoId)
+      : null;
+    const mainMovementRef = doc(collection(db, "movimientos"));
+    const savingsMovementRef = savingsAmount > 0
+      ? doc(collection(db, "movimientos"))
+      : null;
+    const receivedAt = new Date();
+    setSavingQuickIncome(true);
+
+    try {
+      const saved = await runTransaction(db, async (transaction) => {
+        const incomeSnapshot = await transaction.get(incomeRef);
+        const mainAccountSnapshot = await transaction.get(mainAccountRef);
+        const savingsAccountSnapshot = savingsAccountRef
+          ? await transaction.get(savingsAccountRef)
+          : null;
+        if (!incomeSnapshot.exists() || incomeSnapshot.data().activa === false ||
+          incomeSnapshot.data().usuarioId !== user.uid) {
+          throw new Error("QUICK_INCOME_UNAVAILABLE");
+        }
+        if (!mainAccountSnapshot.exists()) throw new Error("INCOME_ACCOUNT_UNAVAILABLE");
+        const currentIncome = incomeSnapshot.data();
+        const mainAccount = mainAccountSnapshot.data();
+        if (mainAccount.usuarioId !== user.uid || mainAccount.tipoCuenta === "credito") {
+          throw new Error("INCOME_ACCOUNT_UNAVAILABLE");
+        }
+        if (currentIncome.cuentaId !== income.cuentaId ||
+          (currentIncome.cuentaDestinoId || "") !== (income.cuentaDestinoId || "") ||
+          Number(currentIncome.porcentajeCuenta ?? 100) !== splitPercent) {
+          throw new Error("QUICK_INCOME_CHANGED");
+        }
+        const mainBalance = Number(mainAccount.saldo || 0);
+        if (!Number.isSafeInteger(mainBalance + mainAmount)) {
+          throw new Error("INVALID_INCOME_AMOUNT");
+        }
+
+        let savingsAccount;
+        let savingsBalance = 0;
+        if (savingsAccountRef) {
+          if (!savingsAccountSnapshot?.exists()) throw new Error("SECONDARY_ACCOUNT_UNAVAILABLE");
+          savingsAccount = savingsAccountSnapshot.data();
+          if (savingsAccount.usuarioId !== user.uid ||
+            savingsAccount.tipoCuenta === "credito" ||
+            income.cuentaDestinoId === income.cuentaId) {
+            throw new Error("SECONDARY_ACCOUNT_UNAVAILABLE");
+          }
+          savingsBalance = Number(savingsAccount.saldo || 0);
+          if (!Number.isSafeInteger(savingsBalance + savingsAmount)) {
+            throw new Error("INVALID_INCOME_AMOUNT");
+          }
+        }
+
+        const currentSplitPercent = Number(currentIncome.porcentajeCuenta ?? 100);
+        const currentAmounts = calculateAccountSplit(
+          amount,
+          currentIncome.cuentaDestinoId || "",
+          currentSplitPercent
+        );
+        if (currentAmounts.primaryAmount !== mainAmount ||
+          currentAmounts.secondaryAmount !== savingsAmount) {
+          throw new Error("QUICK_INCOME_CHANGED");
+        }
+        transaction.update(mainAccountRef, {
+          saldo: mainBalance + mainAmount,
+          ultimaActualizacion: serverTimestamp(),
+        });
+        if (savingsAccountRef) {
+          transaction.update(savingsAccountRef, {
+            saldo: savingsBalance + savingsAmount,
+            ultimaActualizacion: serverTimestamp(),
+          });
+        }
+        const movementData = (account, accountId, value, portion) => ({
+          userId: user.uid,
+          usuarioId: user.uid,
+          cuentaId: accountId,
+          cuentaBanco: account.banco || "",
+          cuentaNombre: account.nombre || "",
+          valor: value,
+          descripcion: currentIncome.nombre,
+          tipo: "ingreso_rapido",
+          origen: "ingreso_rapido",
+          ingresoRapidoId: income.id,
+          valorIngresoTotal: amount,
+          parteIngreso: portion,
+          fechaHora: receivedAt,
+          fechaCreacion: serverTimestamp(),
+        });
+        transaction.set(
+          mainMovementRef,
+          movementData(mainAccount, income.cuentaId, mainAmount, savingsAmount ? "principal" : "completo")
+        );
+        if (savingsMovementRef && savingsAccount) {
+          transaction.set(
+            savingsMovementRef,
+            movementData(savingsAccount, income.cuentaDestinoId, savingsAmount, "restante")
+          );
+        }
+        return {
+          mainBalance: mainBalance + mainAmount,
+          savingsBalance: savingsBalance + savingsAmount,
+        };
+      });
+
+      setAccounts((current) => current.map((account) => {
+        if (account.id === income.cuentaId) return { ...account, saldo: saved.mainBalance };
+        if (account.id === income.cuentaDestinoId) return { ...account, saldo: saved.savingsBalance };
+        return account;
+      }));
+      setSavingsAccounts((current) => current.map((account) => {
+        if (account.id === income.cuentaId) return { ...account, saldo: saved.mainBalance };
+        if (account.id === income.cuentaDestinoId) return { ...account, saldo: saved.savingsBalance };
+        return account;
+      }));
+      if (defaultAccount?.id === income.cuentaId) {
+        setDefaultAccount((current) => current ? { ...current, saldo: saved.mainBalance } : current);
+      } else if (defaultAccount?.id === income.cuentaDestinoId) {
+        setDefaultAccount((current) => current ? { ...current, saldo: saved.savingsBalance } : current);
+      }
+      setQuickIncomeOpen(false);
+      setQuickIncomeId("");
+      setQuickIncomeAmount("");
+      showToast(
+        savingsAmount
+          ? `Ingreso registrado: $${formatMoney(mainAmount)} a la primera cuenta y $${formatMoney(savingsAmount)} a la segunda`
+          : `Ingreso de $${formatMoney(amount)} registrado`,
+        "success"
+      );
+    } catch (error) {
+      console.error("Error registrando ingreso rápido:", error);
+      const messages = {
+        QUICK_INCOME_UNAVAILABLE: "Este ingreso rápido ya no está disponible",
+        QUICK_INCOME_CHANGED: "La configuración del ingreso rápido cambió; vuelve a abrir el formulario",
+        INCOME_ACCOUNT_UNAVAILABLE: "La cuenta de ingreso ya no está disponible",
+        SECONDARY_ACCOUNT_UNAVAILABLE: "La segunda cuenta configurada ya no está disponible",
+        INVALID_INCOME_AMOUNT: "El saldo resultante excede el valor permitido",
+        INCOME_SPLIT_AMOUNT_TOO_SMALL: "El importe debe ser suficiente para dividirlo entre ambas cuentas",
+        INVALID_INCOME_SPLIT: "La configuración del reparto no es válida",
+      };
+      showToast(messages[error.message] || "No se pudo registrar el ingreso", "error");
+    } finally {
+      setSavingQuickIncome(false);
+    }
+  };
   const openInterestModal = () => {
     if (savingsAccounts.length === 0) {
       showToast("No tienes cuentas de ahorros para abonar intereses", "error");
@@ -1809,6 +2061,23 @@ const Home = () => {
       };
     })
     .sort((first, second) => second.usageCount - first.usageCount);
+  const accountOverview = accounts
+    .filter((account) => account.tipoCuenta !== "credito")
+    .map((account) => ({
+      account,
+      latestMovement: movementHistory
+        .filter((movement) => movement.cuentaId === account.id)
+        .map((movement) => ({ movement, date: getMovementDate(movement) }))
+        .filter(({ date }) => date)
+        .sort((first, second) => second.date - first.date)[0] || null,
+    }));
+  const latestMovementByAccount = new Map(
+    accountOverview.map(({ account, latestMovement }) => [account.id, latestMovement])
+  );
+  const totalAccountBalance = accountOverview.reduce(
+    (total, { account }) => total + (Number(account.saldo) || 0),
+    0
+  );
 
   return (
     <div className="home-container">
@@ -1971,6 +2240,67 @@ const Home = () => {
           </p>
         )}
       </section>
+
+      {creditAccounts.length === 0 && (
+        <section className="home-account-overview" aria-labelledby="home-account-overview-title">
+          <div className="home-account-overview__heading">
+            <div>
+              <span className="home-savings__eyebrow">Resumen</span>
+              <h2 id="home-account-overview-title">Mis cuentas</h2>
+            </div>
+            {accountOverview.length > 0 && (
+              <div className="home-account-overview__total">
+                <strong>${formatMoney(totalAccountBalance)}</strong>
+                <span>Dinero total en cuentas</span>
+              </div>
+            )}
+          </div>
+          {accountOverview.length === 0 ? (
+            <p className="home-empty">Aún no tienes cuentas para mostrar.</p>
+          ) : (
+            <div className="home-account-overview__list">
+              {accountOverview.map(({ account, latestMovement }) => {
+                const movementName = latestMovement?.movement.nombreEstablecimiento ||
+                  latestMovement?.movement.establecimiento ||
+                  latestMovement?.movement.descripcion ||
+                  "Movimiento registrado";
+                return (
+                  <article className="home-account-overview__item" key={account.id}>
+                    <img src={getAccountCardImage(account)} alt="" loading="lazy" />
+                    <div className="home-account-overview__details">
+                      <div className="home-account-overview__identity">
+                        <strong>{account.nombre || "Cuenta"}</strong>
+                        <span>{[account.banco, account.tipoCuenta === "ahorros" ? "Ahorros" : "Cuenta"]
+                          .filter(Boolean).join(" · ")}</span>
+                      </div>
+                      <strong className="home-account-overview__balance">
+                        ${formatMoney(account.saldo)}
+                      </strong>
+                      <div className="home-account-overview__last-movement">
+                        <Receipt aria-hidden="true" />
+                        <div>
+                          <span>Último movimiento</span>
+                          {latestMovement ? (
+                            <>
+                              <strong>{movementName}</strong>
+                              <small>
+                                {latestMovement.date.toLocaleDateString("es-CO")}
+                                {" · "}${formatMoney(Math.abs(Number(latestMovement.movement.valor) || 0))}
+                              </small>
+                            </>
+                          ) : (
+                            <strong>Sin movimientos registrados</strong>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       <section className="home-obligations" aria-labelledby="home-obligations-title">
         <div className="home-obligations__heading">
@@ -2173,42 +2503,6 @@ const Home = () => {
         )}
       </section>
 
-      <section className="home-savings" aria-labelledby="home-savings-title">
-        <div className="home-savings__heading">
-          <div>
-            <span className="home-savings__eyebrow">Ahorro</span>
-            <h2 id="home-savings-title">Mis alcancías</h2>
-          </div>
-          <div className="home-savings__summary">
-            <strong>${formatMoney(totalAhorrado)}</strong>
-            <span>Total ahorrado</span>
-          </div>
-        </div>
-        {savingsAccounts.length === 0 ? (
-          <p className="home-empty">Aún no tienes cuentas de ahorros.</p>
-        ) : (
-          <div className="home-savings__list">
-            {savingsAccounts.map((account) => (
-              <article className="home-savings__item" key={account.id}>
-                <img
-                  className="home-savings__card"
-                  src={getAccountCardImage(account)}
-                  alt={`Tarjeta de ahorros de ${account.nombre}`}
-                  loading="lazy"
-                />
-                <div className="home-savings__details">
-                  <strong>{account.nombre}</strong>
-                  <span>{account.banco}</span>
-                </div>
-                <strong className="home-savings__value">
-                  ${formatMoney(account.saldo)}
-                </strong>
-              </article>
-            ))}
-          </div>
-        )}
-      </section>
-
       {creditAccounts.length > 0 && (
         <section className="home-credit" aria-labelledby="home-credit-title">
           <div className="home-credit__heading">
@@ -2299,6 +2593,65 @@ const Home = () => {
           </div>
         </section>
       )}
+      <section className="home-savings" aria-labelledby="home-savings-title">
+        <div className="home-savings__heading">
+          <div>
+            <span className="home-savings__eyebrow">Ahorro</span>
+            <h2 id="home-savings-title">Mis alcancías</h2>
+          </div>
+          <div className="home-savings__summary">
+            <strong>${formatMoney(totalAhorrado)}</strong>
+            <span>Total ahorrado</span>
+          </div>
+        </div>
+        {savingsAccounts.length === 0 ? (
+          <p className="home-empty">Aún no tienes cuentas de ahorros.</p>
+        ) : (
+          <div className="home-savings__list">
+            {savingsAccounts.map((account) => {
+              const latestMovement = latestMovementByAccount.get(account.id);
+              const movementName = latestMovement?.movement.nombreEstablecimiento ||
+                latestMovement?.movement.establecimiento ||
+                latestMovement?.movement.descripcion ||
+                "Movimiento registrado";
+              return (
+                <article className="home-savings__item" key={account.id}>
+                  <img
+                    className="home-savings__card"
+                    src={getAccountCardImage(account)}
+                    alt={`Tarjeta de ahorros de ${account.nombre}`}
+                    loading="lazy"
+                  />
+                  <div className="home-savings__details">
+                    <strong>{account.nombre}</strong>
+                    <span>{account.banco}</span>
+                  </div>
+                  <strong className="home-savings__value">
+                    ${formatMoney(account.saldo)}
+                  </strong>
+                  <div className="home-savings__last-movement">
+                    <Receipt aria-hidden="true" />
+                    <div>
+                      <span>Último movimiento</span>
+                      {latestMovement ? (
+                        <>
+                          <strong>{movementName}</strong>
+                          <small>
+                            {latestMovement.date.toLocaleDateString("es-CO")}
+                            {" · "}${formatMoney(Math.abs(Number(latestMovement.movement.valor) || 0))}
+                          </small>
+                        </>
+                      ) : (
+                        <strong>Sin movimientos registrados</strong>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
       {shortcutDraft && (
         <div
           className="home-shortcut-overlay"
@@ -2655,6 +3008,125 @@ const Home = () => {
           </form>
         </div>
       )}
+      {quickIncomeOpen && (
+        <div
+          className="home-interest-overlay"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !savingQuickIncome) {
+              closeQuickIncome();
+            }
+          }}
+        >
+          <form
+            className="home-interest-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="home-quick-income-title"
+            onClick={(event) => event.stopPropagation()}
+            onSubmit={handleQuickIncome}
+          >
+            <header className="home-interest-modal__header">
+              <div>
+                <h2 id="home-quick-income-title">Ingreso de dinero rápido</h2>
+                <p>Selecciona el motivo y escribe cuánto recibiste. Las cuentas se abonan según la configuración.</p>
+              </div>
+              <button
+                type="button"
+                className="home-interest-modal__close"
+                aria-label="Cerrar ingreso rápido"
+                disabled={savingQuickIncome}
+                onClick={closeQuickIncome}
+              >
+                ×
+              </button>
+            </header>
+
+            <label className="home-interest-modal__field" htmlFor="home-quick-income-template">
+              Ingreso rápido
+              <select
+                id="home-quick-income-template"
+                value={quickIncomeId}
+                disabled={savingQuickIncome || activeQuickIncomes.length === 1}
+                required
+                onChange={(event) => setQuickIncomeId(event.target.value)}
+              >
+                {activeQuickIncomes.length !== 1 && <option value="">Selecciona un ingreso</option>}
+                {activeQuickIncomes.map((income) => {
+                  const account = accounts.find((item) => item.id === income.cuentaId);
+                  const accountLabel = [account?.banco, account?.nombre].filter(Boolean).join(" · ");
+                  return (
+                    <option key={income.id} value={income.id}>
+                      {income.nombre} · {accountLabel || "Cuenta"}
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
+
+            {selectedQuickIncome && (
+              <>
+                <small className="home-interest-modal__hint home-quick-income__account">
+                  {selectedQuickIncome.cuentaDestinoId ? (
+                    <>Se abonará {Number(selectedQuickIncome.porcentajeCuenta)}% a {quickIncomePrimaryAccountLabel} y el resto a {quickIncomeSecondaryAccountLabel}.</>
+                  ) : (
+                    <>Se abonará todo a {quickIncomePrimaryAccountLabel}.</>
+                  )}
+                </small>
+                <label className="home-interest-modal__field" htmlFor="home-quick-income-amount">
+                  Valor recibido
+                  <input
+                    id="home-quick-income-amount"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    autoFocus
+                    required
+                    value={quickIncomeAmount}
+                    disabled={savingQuickIncome}
+                    placeholder="Ej. 2.500.000"
+                    onChange={handleQuickIncomeAmountChange}
+                  />
+                </label>
+                {quickIncomeAmountValue > 0 && (
+                  <div className="home-interest-summary" aria-live="polite">
+                    <div>
+                      <span>A la primera cuenta</span>
+                      <strong>${formatMoney(quickIncomeMainAmount)}</strong>
+                    </div>
+                    {selectedQuickIncome.cuentaDestinoId && (
+                      <div>
+                        <span>A la segunda cuenta</span>
+                        <strong>${formatMoney(quickIncomeSecondaryAmount)}</strong>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+
+            <footer className="home-interest-modal__actions">
+              <button
+                type="button"
+                className="home-interest-modal__cancel"
+                disabled={savingQuickIncome}
+                onClick={closeQuickIncome}
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="home-interest-modal__submit"
+                disabled={savingQuickIncome || !selectedQuickIncome ||
+                  !Number.isSafeInteger(quickIncomeAmountValue) || quickIncomeAmountValue <= 0 ||
+                  (Boolean(selectedQuickIncome?.cuentaDestinoId) &&
+                    (quickIncomeSecondaryAmount <= 0 || quickIncomeMainAmount <= 0))}
+              >
+                {savingQuickIncome ? "Registrando..." : "Aceptar"}
+              </button>
+            </footer>
+          </form>
+        </div>
+      )}
       {interestModalOpen && (
         <div
           className="home-interest-overlay"
@@ -2811,28 +3283,96 @@ const Home = () => {
       )}
       <button
         type="button"
-        className="home-interest-button"
-        onClick={openInterestModal}
-        disabled={loading || savingsAccounts.length === 0}
-        aria-label="Ingresar intereses a una cuenta de ahorros"
-        title={savingsAccounts.length === 0
-          ? "Necesitas una cuenta de ahorros"
-          : "Ingresar intereses"}
-      >
-        <Coins size={21} aria-hidden="true" />
-        <span>Ingresar intereses</span>
-      </button>
-      <button
-        type="button"
-        className="home-shortcut-button"
-        onClick={handlePasteShortcut}
-        disabled={readingShortcut || loading}
-        aria-label="Pegar movimiento desde el atajo"
-        title="Pegar movimiento desde el atajo"
-      >
-        <ClipboardPaste size={23} aria-hidden="true" />
-        <span>Pegar movimiento</span>
-      </button>
+        className={`home-action-menu__overlay${actionMenuOpen ? " home-action-menu__overlay--open" : ""}`}
+        aria-hidden="true"
+        tabIndex={-1}
+        onClick={() => setActionMenuOpen(false)}
+      />
+      <div className={`home-action-menu${actionMenuOpen ? " home-action-menu--open" : ""}`}>
+        <div
+          id="home-action-menu-options"
+          className="home-action-menu__options"
+          role="group"
+          aria-label="Acciones rápidas"
+          aria-hidden={!actionMenuOpen}
+        >
+          <button
+            type="button"
+            className="home-action-menu__option home-action-menu__option--payment"
+            onClick={() => {
+              setActionMenuOpen(false);
+              onQuickPayment();
+            }}
+            disabled={loading}
+            tabIndex={actionMenuOpen ? 0 : -1}
+            aria-label="Registrar pago rápido"
+            title="Registrar pago rápido"
+          >
+            <CreditCard size={21} aria-hidden="true" />
+            <span>Pagar rápido</span>
+          </button>
+          <button
+            type="button"
+            className="home-action-menu__option home-action-menu__option--income"
+            onClick={() => {
+              setActionMenuOpen(false);
+              openQuickIncome();
+            }}
+            disabled={loading}
+            tabIndex={actionMenuOpen ? 0 : -1}
+            aria-label="Registrar ingreso rápido"
+            title={activeQuickIncomes.length === 0
+              ? "Configura primero un ingreso rápido en Obligaciones"
+              : "Registrar ingreso rápido"}
+          >
+            <Banknote size={21} aria-hidden="true" />
+            <span>Ingreso rápido</span>
+          </button>
+          <button
+            type="button"
+            className="home-action-menu__option home-action-menu__option--interest"
+            onClick={() => {
+              setActionMenuOpen(false);
+              openInterestModal();
+            }}
+            disabled={loading || savingsAccounts.length === 0}
+            tabIndex={actionMenuOpen ? 0 : -1}
+            aria-label="Ingresar intereses a una cuenta de ahorros"
+            title={savingsAccounts.length === 0
+              ? "Necesitas una cuenta de ahorros"
+              : "Ingresar intereses"}
+          >
+            <TrendingUp size={21} aria-hidden="true" />
+            <span>Ingresar intereses</span>
+          </button>
+          <button
+            type="button"
+            className="home-action-menu__option home-action-menu__option--shortcut"
+            onClick={() => {
+              setActionMenuOpen(false);
+              handlePasteShortcut();
+            }}
+            disabled={readingShortcut || loading}
+            tabIndex={actionMenuOpen ? 0 : -1}
+            aria-label="Pegar movimiento desde el atajo"
+            title="Pegar movimiento desde el atajo"
+          >
+            <ClipboardPaste size={23} aria-hidden="true" />
+            <span>Pegar movimiento</span>
+          </button>
+        </div>
+        <button
+          type="button"
+          className="home-action-menu__toggle"
+          onClick={() => setActionMenuOpen((isOpen) => !isOpen)}
+          aria-label={actionMenuOpen ? "Cerrar menú de acciones" : "Abrir menú de acciones"}
+          aria-expanded={actionMenuOpen}
+          aria-controls="home-action-menu-options"
+          title={actionMenuOpen ? "Cerrar acciones" : "Acciones rápidas"}
+        >
+          <Plus className={actionMenuOpen ? "home-action-menu__toggle-icon--open" : ""} size={25} aria-hidden="true" />
+        </button>
+      </div>
     </div>
   );
 };
