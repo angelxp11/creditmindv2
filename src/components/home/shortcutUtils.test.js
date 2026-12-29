@@ -54,6 +54,27 @@ describe("parseShortcutMovement", () => {
     });
   });
 
+  it("accepts a COP-prefixed unquoted currency amount", () => {
+    const shortcutOutput = `[
+      {
+        "comercio": "KFC",
+        "importe": COP 15,620,
+        "tarjeta": "Visa Débito",
+        "fecha_hora": "2026-10-23T17:39:00-05:00",
+        "ubicacion": {
+          "latitud": 7.100471656254416,
+          "longitud": -73.10723809468608
+        }
+      }
+    ]`;
+
+    expect(parseShortcutMovement(shortcutOutput)).toMatchObject({
+      establecimiento: "KFC",
+      valor: 15620,
+      tarjeta: "Visa Débito",
+    });
+  });
+
   it("rejects dates without an ISO 8601 timezone", () => {
     const shortcut = JSON.parse(validShortcut);
     shortcut[0].fecha_hora = "2026-10-23T17:39:00";

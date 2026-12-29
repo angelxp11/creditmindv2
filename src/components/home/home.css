@@ -1975,18 +1975,17 @@
   }
 
   .home-action-menu__option span {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
+    display: inline;
+    white-space: normal;
   }
 
   .home-action-menu__option {
-    width: 56px;
-    min-height: 56px;
-    padding: 0;
+    width: auto;
+    max-width: calc(100vw - 36px);
+    min-height: 48px;
+    padding: 8px 14px;
+    justify-content: flex-start;
+    text-align: left;
   }
 
   .home-shortcut-overlay {

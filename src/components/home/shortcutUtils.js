@@ -4,9 +4,16 @@ const parseShortcutAmount = (value) => {
   if (typeof value === "number") return value;
   if (typeof value !== "string") return Number.NaN;
 
-  const normalizedAmount = value.trim().replace(/^\$\s*/, "").replace(/\s/g, "");
-  if (!/^(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d+)?$/.test(normalizedAmount)) {
+  const normalizedAmount = value
+    .trim()
+    .replace(/^(?:COP|\$)\s*/i, "")
+    .replace(/\s/g, "");
+  if (!/^(?:\d{1,3}(?:[.,]\d{3})+|\d+)(?:[.,]\d+)?$/.test(normalizedAmount)) {
     return Number.NaN;
+  }
+
+  if (/^(?:COP|\$)/i.test(value.trim())) {
+    return Number(normalizedAmount.replace(/[.,]/g, ""));
   }
 
   return Number(normalizedAmount.replace(/\./g, "").replace(",", "."));
@@ -48,10 +55,15 @@ const parseShortcutDate = (value) => {
 export const parseShortcutMovement = (clipboardText) => {
   let payload;
   try {
-    const normalizedClipboardText = clipboardText.replace(
-      /("importe"\s*:\s*)\$\s*([\d.]+(?:,\d+)?)/g,
-      '$1"$2"'
-    );
+    const normalizedClipboardText = clipboardText
+      .replace(
+        /("importe"\s*:\s*)COP\s*([\d][\d.,]*?)(?=\s*(?:,\s*"|}))/gi,
+        (_match, prefix, amount) => `${prefix}"COP ${amount}"`
+      )
+      .replace(
+        /("importe"\s*:\s*)\$\s*([\d][\d.,]*?)(?=\s*(?:,\s*"|}))/g,
+        (_match, prefix, amount) => `${prefix}"$ ${amount}"`
+      );
     payload = JSON.parse(normalizedClipboardText);
   } catch (error) {
     throw new Error("El portapapeles no contiene un JSON válido");
