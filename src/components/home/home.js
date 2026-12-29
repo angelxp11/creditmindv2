@@ -86,6 +86,26 @@ const getMovementDate = (movement) => {
   return date && !Number.isNaN(date.getTime()) ? date : null;
 };
 
+const formatMovementDate = (date) => {
+  const millisecondsPerDay = 86400000;
+  const movementDay = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+  const todayDate = new Date();
+  const today = Date.UTC(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate());
+  const dayDifference = (today - movementDay) / millisecondsPerDay;
+
+  if (dayDifference === 0) return "Hoy";
+  if (dayDifference === 1) return "Ayer";
+  if (dayDifference === 2) return "Anteayer";
+
+  const weekday = new Date(today).getUTCDay();
+  const monday = today - ((weekday + 6) % 7) * millisecondsPerDay;
+  if (movementDay >= monday && movementDay < today) {
+    return new Intl.DateTimeFormat("es-CO", { weekday: "long" }).format(date);
+  }
+
+  return date.toLocaleDateString("es-CO");
+};
+
 const isActualCreditMovement = (movement) => {
   if (!movement || movement.cuentaId == null) return false;
   const type = movement.tipo;
@@ -2217,7 +2237,7 @@ const Home = ({ onQuickPayment }) => {
                               <>
                                 <strong>{latestMovementName}</strong>
                                 <div className="home-credit-quickview__last-movement-meta">
-                                  <span>{latestMovement.date.toLocaleDateString("es-CO")}</span>
+                                  <span>{formatMovementDate(latestMovement.date)}</span>
                                   <strong>${formatMoney(latestMovement.movement.valor)}</strong>
                                 </div>
                               </>
@@ -2284,7 +2304,7 @@ const Home = ({ onQuickPayment }) => {
                             <>
                               <strong>{movementName}</strong>
                               <small>
-                                {latestMovement.date.toLocaleDateString("es-CO")}
+                                {formatMovementDate(latestMovement.date)}
                                 {" · "}${formatMoney(Math.abs(Number(latestMovement.movement.valor) || 0))}
                               </small>
                             </>
@@ -2637,7 +2657,7 @@ const Home = ({ onQuickPayment }) => {
                         <>
                           <strong>{movementName}</strong>
                           <small>
-                            {latestMovement.date.toLocaleDateString("es-CO")}
+                            {formatMovementDate(latestMovement.date)}
                             {" · "}${formatMoney(Math.abs(Number(latestMovement.movement.valor) || 0))}
                           </small>
                         </>
