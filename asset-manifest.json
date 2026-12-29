@@ -1,17 +1,17 @@
 {
   "files": {
-    "main.css": "/creditmindv2/static/css/main.b7ad3a77.css",
-    "main.js": "/creditmindv2/static/js/main.074e5c9a.js",
+    "main.css": "/creditmindv2/static/css/main.75f44f50.css",
+    "main.js": "/creditmindv2/static/js/main.0c13167a.js",
     "static/media/credito.png": "/creditmindv2/static/media/credito.077373ae4c0cf094bae4.png",
     "static/media/daviplata.png": "/creditmindv2/static/media/daviplata.99f6436b59494241b1d8.png",
     "static/media/ahorros.png": "/creditmindv2/static/media/ahorros.2cc7cde038ddada91886.png",
     "static/media/debito.png": "/creditmindv2/static/media/debito.00d189217c1e5ef345e7.png",
     "index.html": "/creditmindv2/index.html",
-    "main.b7ad3a77.css.map": "/creditmindv2/static/css/main.b7ad3a77.css.map",
-    "main.074e5c9a.js.map": "/creditmindv2/static/js/main.074e5c9a.js.map"
+    "main.75f44f50.css.map": "/creditmindv2/static/css/main.75f44f50.css.map",
+    "main.0c13167a.js.map": "/creditmindv2/static/js/main.0c13167a.js.map"
   },
   "entrypoints": [
-    "static/css/main.b7ad3a77.css",
-    "static/js/main.074e5c9a.js"
+    "static/css/main.75f44f50.css",
+    "static/js/main.0c13167a.js"
   ]
 }
